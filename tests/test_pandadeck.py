@@ -29,7 +29,9 @@ def deck(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     app = FastAPI()
     member = SimpleNamespace(bot=False, id=123, voice=None)
     channel = SimpleNamespace(id=42, name="Lounge", members=[member])
-    voice = SimpleNamespace(channel=channel, session_id="guest")
+    voice = SimpleNamespace(
+        channel=channel, session_id="guest", self_mute=False, self_deaf=False, mute=False, deaf=False
+    )
     service = SimpleNamespace(channel=channel, session_id="bot", is_connected=lambda: True)
     guild = SimpleNamespace(get_member=lambda uid: member if uid == 123 else None)
     client = SimpleNamespace(get_guild=lambda _: guild, is_ready=lambda: True)
@@ -161,3 +163,29 @@ def test_music_uses_current_mode_and_rechecks_at_execution(deck: SimpleNamespace
     deck.player.command.side_effect = move
     assert post(ACTION, json={**tap, "action": "previous", "requestId": "d" * 32}).status_code == 409
     assert post(ACTION, json={**tap, "action": "join", "requestId": "e" * 32}).status_code == 422
+
+
+def test_voice_flags_are_private_and_do_not_reset_the_soundboard(deck: SimpleNamespace) -> None:
+    def status() -> dict:
+        return deck.web.post(STATUS, json={}).json()
+
+    assert "voice" not in status()
+    deck.member.voice = deck.voice
+    initial = status()
+    assert initial["voice"] == {"muted": False, "deafened": False, "serverMuted": False, "serverDeafened": False}
+    for attribute, flag in (
+        ("self_mute", "muted"),
+        ("self_deaf", "deafened"),
+        ("mute", "serverMuted"),
+        ("deaf", "serverDeafened"),
+    ):
+        setattr(deck.voice, attribute, True)
+        updated = status()
+        assert updated["revision"] != initial["revision"]
+        assert updated["session"] == initial["session"]
+        assert updated["voice"] == {**initial["voice"], flag: True}
+        setattr(deck.voice, attribute, False)
+    deck.bot.state.audio_mode = "music"
+    assert status()["voice"] == initial["voice"]
+    deck.member.voice = None
+    assert "voice" not in status()

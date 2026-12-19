@@ -100,20 +100,26 @@ class PandaDeck:
         guild_id = bot.settings.discord_guild_id
         guild = bot.client.get_guild(guild_id)
         if bot.closing or not bot.client.is_ready() or not guild:
-            return None, False, ""
+            return None, False, "", None
         member = guild.get_member(int(self.owner))
         voice = member.voice if member and not member.bot else None
         channel = voice.channel if voice else None
         if not channel or str(channel.id) not in {str(c["id"]) for c in bot.channels(guild_id, member)}:
-            return None, False, ""
+            return None, False, "", None
         target = bot.state.voice
         connected = bool(target and target.is_connected() and target.channel.id == channel.id)
         bot_session = target.session_id if connected else ""
-        return channel, connected, mark(channel.id, voice.session_id, bot_session)
+        flags = {
+            "muted": voice.self_mute,
+            "deafened": voice.self_deaf,
+            "serverMuted": voice.mute,
+            "serverDeafened": voice.deaf,
+        }
+        return channel, connected, mark(channel.id, voice.session_id, bot_session), flags
 
     def view(self, user: dict) -> dict:
         state = self.app.state
-        channel, connected, voice = self.presence()
+        channel, connected, voice, flags = self.presence()
         mode = state.bot.state.audio_mode
         perms = user["permissions"]
         if (mode == "soundboard" and not channel) or (mode == "music" and not perms["view_music"]):
@@ -125,6 +131,8 @@ class PandaDeck:
                 "channel": label(channel.name, 100) if channel else "",
                 "connected": connected,
             }
+            if flags:
+                result["voice"] = flags
             if mode == "music":
                 self.music_view(result, perms, connected=connected)
             else:
