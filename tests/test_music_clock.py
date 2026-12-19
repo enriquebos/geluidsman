@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from app.music_clock import MIN_FRAME_INTERVAL, STALL_COOLDOWN, MusicClock
+from app.music_clock import MIN_FRAME_INTERVAL, REBASE_SECONDS, STALL_COOLDOWN, MusicClock
 
 
 def test_music_clock_prevents_catch_up_bursts_and_keeps_normal_frame_rate() -> None:
@@ -156,3 +156,56 @@ def test_packet_processing_within_frame_budget_does_not_slow_the_song(send_secon
             times.append(now)
     assert times[-1] - times[0] == pytest.approx(59.98)
     assert all(after - before >= MIN_FRAME_INTERVAL - 1e-9 for before, after in pairwise(times))
+
+
+@pytest.mark.parametrize("stall", [0.0202, 0.04, 0.15])
+def test_late_wakeup_within_recovery_limit_is_caught_up_without_losing_time(stall: float) -> None:
+    now = 0.0
+    samples = 0
+    stopping = Mock()
+    stopping.is_set.return_value = False
+
+    def wait(delay: float) -> bool:
+        nonlocal now, samples
+        samples += 1
+        now += delay + (stall if samples % 500 == 0 else 0.002)
+        return False
+
+    stopping.wait.side_effect = wait
+    clock = MusicClock(stopping)
+    times = []
+    rebased = 0.0
+    with patch("app.music_clock.time.monotonic", side_effect=lambda: now):
+        for _ in range(3000):
+            now += 0.002
+            assert clock.wait()
+            rebased += clock.rebased
+            started = now
+            now += 0.0005
+            clock.packet_sent(started, now)
+            times.append(started)
+    assert rebased == 0
+    assert times[-1] - times[0] == pytest.approx(59.98, abs=0.003)
+    assert all(after - before >= MIN_FRAME_INTERVAL - 1e-9 for before, after in pairwise(times))
+
+
+def test_stall_beyond_recovery_limit_rebases_instead_of_bursting() -> None:
+    now = 0.0
+    stopping = Mock()
+    stopping.is_set.return_value = False
+
+    def wait(delay: float) -> bool:
+        nonlocal now
+        now += delay
+        return False
+
+    stopping.wait.side_effect = wait
+    clock = MusicClock(stopping)
+    with patch("app.music_clock.time.monotonic", side_effect=lambda: now):
+        assert clock.wait()
+        now += REBASE_SECONDS + 0.021
+        assert clock.wait()
+        assert clock.rebased == pytest.approx(REBASE_SECONDS + 0.001)
+        resumed = now
+        assert clock.wait()
+        assert now - resumed == pytest.approx(0.02)

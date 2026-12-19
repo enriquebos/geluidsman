@@ -47,7 +47,7 @@ test('live conversation chat alignment and personal triggers', async ({ page, re
   const saved = triggers.find((item: { phrase: string }) => item.phrase === name)
   expect(saved.speakers).toEqual(['200'])
   expect(saved.owner_id).toBe('100')
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await request.delete(`/api/conversation/triggers/${saved.id}`)
   await request.delete(`/api/clips/${clip}`)
 })

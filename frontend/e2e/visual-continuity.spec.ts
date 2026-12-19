@@ -2,8 +2,50 @@ import { expect, test } from '@playwright/test'
 import { musicFixture } from './musicFixture'
 
 for (const eventFirst of [false, true]) {
+  test(`Likes keep all save choices mounted with ${eventFirst ? 'event' : 'HTTP'} confirmation first`, async ({ page }, testInfo) => {
+    await musicFixture(page, { playlist: true, likesEventFirst: eventFirst })
+    await page.goto('/music')
+    await page.getByRole('textbox', { name: 'Search music', exact: true }).fill('song')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    const trigger = page.getByLabel('Search results', { exact: true }).getByRole('button', { name: 'Save Dutch song to playlists', exact: true })
+    await trigger.focus()
+    await trigger.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Save Dutch song', exact: true })
+    await expect(dialog.getByRole('checkbox', { name: /Favourites/ })).toBeVisible()
+    const choice = dialog.getByRole('checkbox', { name: /Liked Songs/ })
+    const nodes = await dialog.locator('.music-save-choice, .music-save-choice img, .music-save-new').elementHandles()
+    await dialog.evaluate(element => {
+      Object.assign(window, { removedLikeChoices: 0 })
+      new MutationObserver(records => {
+        for (const record of records) for (const removed of record.removedNodes) if (removed instanceof Element && (removed.matches('.music-save-choice,.music-save-new') || removed.querySelector('.music-save-choice,.music-save-new'))) (window as unknown as { removedLikeChoices: number }).removedLikeChoices++
+      }).observe(element, { subtree: true, childList: true })
+    })
+    for (const liked of [true, false, true]) {
+      await choice.click()
+      await expect(choice).toHaveAttribute('aria-checked', String(liked))
+      await expect(choice).toHaveAttribute('aria-disabled', 'false')
+      if (!eventFirst) await page.evaluate(async () => {
+        const value = await (await fetch('/api/music/likes')).json()
+        ;(window as unknown as { musicEvents: EventTarget }).musicEvents.dispatchEvent(new MessageEvent('music_likes', { data: JSON.stringify({ resource: '/music/likes', value }) }))
+      })
+      await expect(choice).toBeFocused()
+      for (const node of nodes) expect(await node.evaluate(element => element.isConnected && getComputedStyle(element).visibility !== 'hidden')).toBe(true)
+      expect(await page.evaluate(() => (window as unknown as { removedLikeChoices: number }).removedLikeChoices)).toBe(0)
+    }
+    await dialog.getByRole('button', { name: 'Close save menu', exact: true }).click()
+    await expect(trigger).toBeFocused()
+    await trigger.press('Enter')
+    await expect(choice).toHaveAttribute('aria-checked', 'true')
+    if (testInfo.project.name === 'touch') await page.touchscreen.tap(1, 1)
+    else await page.mouse.click(1, 1)
+    await expect(dialog).toHaveCount(0)
+  })
+}
+
+for (const eventFirst of [false, true]) {
   test(`playlist membership preserves cards, artwork and controls with ${eventFirst ? 'event' : 'HTTP'} confirmation first`, async ({ page }) => {
     const app = await musicFixture(page, { playlist: true, membershipEventFirst: eventFirst })
+    app.playlists().unshift({ ...app.playlists()[0], id: 'newer', name: 'Newer playlist', tracks: [], cache: [], created_at: 2, updated_at: 2 })
     await page.goto('/music')
     await page.getByRole('textbox', { name: 'Search music', exact: true }).fill('recording')
     await page.getByRole('button', { name: 'Search', exact: true }).click()
@@ -14,6 +56,8 @@ for (const eventFirst of [false, true]) {
     const dialog = page.getByRole('dialog', { name: 'Save Another recording', exact: true })
     const card = dialog.getByRole('checkbox').filter({ hasText: 'Favourites' })
     await expect(card.locator('img')).toHaveCount(2)
+    const order = ['Liked Songs', 'Newer playlist', 'Favourites']
+    await expect(dialog.locator('.music-save-choice strong')).toHaveText(order)
     const image = await card.locator('img').first().elementHandle()
     const node = await card.elementHandle()
     const create = await dialog.getByRole('button', { name: 'New playlist', exact: true }).elementHandle()
@@ -31,12 +75,17 @@ for (const eventFirst of [false, true]) {
     expect(await create!.evaluate(element => element.isConnected && !(element as HTMLButtonElement).disabled)).toBe(true)
     await expect(card).toBeFocused()
     expect(await page.evaluate(() => ({ removed: (window as unknown as { removedChoices: number }).removedChoices, hidden: (window as unknown as { hiddenChoices: number }).hiddenChoices }))).toEqual({ removed: 0, hidden: 0 })
-    expect(app.playlists()[0].tracks.map(track => track.title)).toEqual(['Dutch song'])
+    expect(app.playlists().find(playlist => playlist.id === 'existing')!.tracks.map(track => track.title)).toEqual(['Dutch song'])
+    await expect(dialog.locator('.music-save-choice strong')).toHaveText(order)
     await card.click()
     await expect(card).toHaveAttribute('aria-checked', 'true')
     await expect(card).toHaveAttribute('aria-busy', 'false')
+    await expect(dialog.locator('.music-save-choice strong')).toHaveText(order)
     await expect(card.locator('img')).toHaveCount(2)
     expect(await image!.evaluate(element => element.isConnected)).toBe(true)
+    await dialog.getByRole('button', { name: 'Close save menu', exact: true }).click()
+    await save.press('Enter')
+    await expect(dialog.locator('.music-save-choice strong')).toHaveText(order)
   })
 }
 

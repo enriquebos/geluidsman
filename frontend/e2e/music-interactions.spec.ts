@@ -17,7 +17,7 @@ test('save menu keeps its size and validates on reopening and refresh before sho
   hold = null; release()
   await expect(menu.getByRole('checkbox', { name: /Favourites/ })).toBeVisible()
   expect(await position()).toEqual(before)
-  await menu.getByRole('button', { name: 'Done', exact: true }).click()
+  await menu.getByRole('button', { name: 'Close save menu', exact: true }).click()
   const loadedRequests = requests
   hold = new Promise(resolve => { release = resolve })
   await trigger.click()

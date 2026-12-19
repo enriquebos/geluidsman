@@ -339,7 +339,7 @@ test('likes and playlist membership changes refresh cached details even outside 
   await expect(picker.getByRole('checkbox', { name: /Liked Songs/ })).toHaveAttribute('aria-checked', 'true')
   await picker.getByRole('checkbox', { name: /Favourites/ }).click()
   await expect(picker.getByRole('checkbox', { name: /Favourites/ })).toHaveAttribute('aria-checked', 'false')
-  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await picker.getByRole('button', { name: 'Close save menu', exact: true }).click()
   await mainNavigation(page).getByRole('button', { name: 'Music', exact: true }).click()
   await expect(songs(page)).not.toContainText('Dutch song')
   await expect(songs(page)).toContainText('Another recording')

@@ -168,12 +168,22 @@ export function useResource<T>(path: string | null) {
   return { ...(activated === entry && cache?.active ? snapshot : empty), refresh: () => entry?.validate(), entry }
 }
 export type ResourceChange = { scope?: string; ids?: string[]; user_id?: string; epoch?: string; revision?: number; resource?: string; value?: unknown; counts_changed?: boolean; download_update?: Record<string, unknown>; downloads_usage?: { used_bytes: number; max_bytes: number } }
+type LikesSummary = { keys: string[]; total: number; updated_at: number }
+function applyLikes(value: LikesSummary, change: ResourceChange) {
+  const entry = current?.resource<LikesSummary>('/music/likes')
+  if (entry?.retained && entry.retained.updated_at > value.updated_at) return
+  entry?.store(value, change.epoch, change.revision)
+}
 function applyPlaylist(change: ResourceChange) {
   const value = change.value as MusicPlaylist | undefined
   if (!current || !change.resource || !/^\/music\/(playlists\/[^/?]+|likes\/playlist)$/.test(change.resource) || !value?.tracks || !value.id) return new Set<string>()
   const confirmed = new Set([change.resource])
   const entry = current.resource<MusicPlaylist>(change.resource)
   if (entry.retained && entry.retained.updated_at > value.updated_at || change.epoch && change.epoch === entry.serverEpoch && (change.revision || 0) < entry.serverRevision) return confirmed
+  if (value.id === 'liked') {
+    applyLikes({ keys: value.tracks.map(track => `${track.provider}:${track.source_id}`), total: value.tracks.length, updated_at: value.updated_at }, change)
+    confirmed.add('/music/likes')
+  }
   const cachePath = value.id === 'liked' ? '/music/likes/cache' : `${change.resource}/cache`
   if (value.cache) { current.resource(cachePath).store({ cache: value.cache, updated_at: value.updated_at }, change.epoch, change.revision); confirmed.add(cachePath) }
   if (value.id !== 'liked' && value.artwork) current.each((resource, path) => {
@@ -185,7 +195,7 @@ function applyPlaylist(change: ResourceChange) {
     if (choices && !value.name.toLowerCase().includes((query.get('q') || '').toLowerCase())) return
     const saved = value.tracks.some(track => track.provider === query.get('provider') && track.source_id === query.get('source_id'))
     const playlists = page.playlists.map(row => row.id === value.id ? { ...row, ...value, tracks: [], cache: undefined, track_count: value.tracks.length, ...(choices ? { saved } : {}) } : row)
-    playlists.sort((a, b) => (choices ? Number(b.saved) - Number(a.saved) : 0) || Number(b.creator_id === account?.id) - Number(a.creator_id === account?.id) || b.updated_at - a.updated_at || a.id.localeCompare(b.id))
+    playlists.sort((a, b) => Number(b.creator_id === account?.id) - Number(a.creator_id === account?.id) || b.created_at - a.created_at || a.id.localeCompare(b.id))
     resource.store({ ...page, playlists }, change.epoch, change.revision)
     confirmed.add(path)
     if (choices && !query.get('q')) {
@@ -207,6 +217,7 @@ export function invalidateResources(kind: string, path = '', change: ResourceCha
   const music = (key: string) => key.startsWith('/music/') && !key.includes('/cache')
   const source = (key: string) => key.startsWith('/state/sources/') && (!change.ids?.length || change.ids.includes(key.split('/').pop()!))
   const confirmed = applyPlaylist(change)
+  if (change.resource === '/music/likes' && change.value) { applyLikes(change.value as LikesSummary, change); confirmed.add('/music/likes') }
   if (change.resource === '/state/fun' && change.value && typeof change.value === 'object' && 'fun' in change.value) {
     current?.resource('/admin/fun').store(change.value.fun, change.epoch, change.revision)
     confirmed.add('/admin/fun')
@@ -230,7 +241,7 @@ export function invalidateResources(kind: string, path = '', change: ResourceCha
     storage: key => storage(key) || key === '/downloads/summary',
     music_playlists: key => (key.startsWith('/music/playlists') || key.startsWith('/music/library')) && (!change.ids?.length || !/^\/music\/playlists\/[^/?]+(?:\/cache)?$/.test(key) || change.ids.includes(key.split('/')[3])) || downloads(key) || storage(key),
     music_library: key => music(key) || downloads(key) || storage(key),
-    music_likes: key => key.startsWith('/music/likes') || key.startsWith('/music/library') || downloads(key) || storage(key),
+    music_likes: key => key.startsWith('/music/likes') || downloads(key) || storage(key),
     library: key => key === '/state/library' || key === '/state/sounds' || source(key),
     sources: key => key === '/state/library' || source(key),
     sounds: key => key === '/state/sounds' || key === '/state/library' || key === '/state/editor-options' || key.endsWith('/triggers'),
@@ -264,6 +275,10 @@ export function acceptMutation(change: string | { path: string; data: unknown; e
   if (typeof change === 'string') { invalidateResources('mutation', change); return }
   const { path, data } = change
   if (data && typeof data === 'object') {
+    if (path === '/music/likes' && 'keys' in data && 'updated_at' in data) {
+      invalidateResources('music_likes', '', { ...change, resource: path, value: data })
+      return
+    }
     if (path === '/settings/app' && 'current' in data) {
       invalidateResources('settings', '', { ...change, resource: path, value: data.current })
       return

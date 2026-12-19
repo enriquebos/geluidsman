@@ -14,7 +14,6 @@ class PlaylistCache {
   loadDetail(id: string, force = false) { return this.active ? this.detail(id).validate(force, force ? 'foreground' : 'speculative') : Promise.resolve() }
   loadLibrary(page: number, force = false) { return this.active ? this.library(page).validate(force, force ? 'foreground' : 'speculative') : Promise.resolve() }
   invalidate(id?: string) { if (this.active) resources()?.invalidate(path => id ? path === detailPath(id) : path.startsWith('/music/')) }
-  invalidateLikes(updatedAt: number) { const value = this.active ? this.detail('liked') : null; if (value?.snapshot.data && value.snapshot.data.updated_at < updatedAt) this.invalidate('liked') }
   store(data: MusicPlaylist) { if (this.active) this.detail(data.id).store(data) }
   remove(id: string) { this.invalidate(id); resources()?.invalidate(path => path.startsWith('/music/playlists?')) }
   downloadStatus(id: string, result: { cache: MusicCacheStatus[]; updated_at: number }) {

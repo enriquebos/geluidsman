@@ -26,12 +26,19 @@ class Events:
         self.closing = False
         self.revision = 0
         self.media_revision = 0
+        self.deck_library = 0
+        self.deck_changed = asyncio.Event()
         self.epoch = uuid.uuid4().hex
         self.clients: set[asyncio.Queue] = set()
         self.download_usage: Callable[[], dict] | None = None
 
     def publish(self, event: str, data: JsonObject | None = None) -> None:
         self.revision += 1
+        if event in {"library", "favourites", "refresh"}:
+            self.deck_library += 1
+        if event in {"status", "library", "favourites", "refresh", "music", "playback", "audio-mode", "permissions"}:
+            self.deck_changed.set()
+            self.deck_changed = asyncio.Event()
         if (
             event in {"storage", "music_cache", "music_playlists", "music_likes", "jobs", "library", "music"}
             and (data or {}).get("scope") != "music.playback"

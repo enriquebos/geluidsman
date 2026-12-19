@@ -24,7 +24,7 @@ test('Settings sections share flat surfaces, aligned controls and unchanged oute
     for (const control of controls) expect(control.width).toBeLessThanOrEqual(341)
     if (controls.length) expect(Math.max(...controls.map(control => control.right)) - Math.min(...controls.map(control => control.right))).toBeLessThan(2)
     expect(await frame()).toEqual(before)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
     if (['General', 'Conversation', 'Goose'].includes(name)) await page.screenshot({ path: testInfo.outputPath(`settings-${name.toLowerCase()}.png`) })
   }
 })

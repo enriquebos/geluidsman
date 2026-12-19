@@ -72,22 +72,15 @@ export function useMusic(enabled: boolean, onError: (message: string) => void) {
     } catch (error) { if (mounted.current) onError((error as Error).message) }
   }, [enabled, onError, acceptSnapshot])
   const refresh = useQueuedRefresh(load)
-  const acceptLikes = useCallback((next: MusicLikes) => {
-    if (!mounted.current) return
-    musicPlaylistCache()?.invalidateLikes(next.updated_at)
-    const entry = likesResult.entry
-    if (entry?.retained && entry.retained.updated_at > next.updated_at) void entry.validate(true)
-    else entry?.store(next)
-  }, [likesResult.entry])
   const toggleLike = useCallback(async (track: MusicTrack) => {
     const key = trackKey(track)
     if (!enabled || !likesReady || pendingLikes.current.has(key)) return
     pendingLikes.current.add(key)
     setLiking(new Set(pendingLikes.current))
-    try { acceptLikes(await api<MusicLikes>('/music/likes', 'PUT', { track, liked: !likedKeys.has(key) })) }
+    try { await api<MusicLikes>('/music/likes', 'PUT', { track, liked: !likedKeys.has(key) }) }
     catch (error) { if (mounted.current) onError((error as Error).message) }
     finally { pendingLikes.current.delete(key); if (mounted.current) setLiking(new Set(pendingLikes.current)) }
-  }, [enabled, likesReady, likedKeys, acceptLikes, onError])
+  }, [enabled, likesReady, likedKeys, onError])
   useEffect(() => {
     if (!enabled) return
     void refresh()
@@ -416,7 +409,7 @@ function MusicPageContent({ user, music, allowed, active, libraryWidth, onLibrar
           {searching ? <div className="music-empty" role="status"><LoaderCircle className="spin" size={24} /><p>Finding songs…</p></div> : results.length ? <>
             <div className="music-top-result"><Artwork track={topResult} /><div><span>Top result</span><h2 title={topResult.title}>{topResult.title}</h2><p title={topResult.artist}>{topResult.artist || 'YouTube'} · Song</p></div><button className="music-play-button" aria-label={`Play ${topResult.title} now`} title="Play now" disabled={!allowed || busy} onClick={() => void mutate('/music/play', 'POST', { track: topResult })}><Play size={23} fill="currentColor" /></button></div>
             <div className="music-list-heading"><h2>Songs</h2><span>{results.length} results</span></div>
-            <div className="music-tracks music-search-results" aria-label="Search results">{results.map((track, index) => <article className="music-track music-playlist-track" key={trackKey(track)}><div className="music-playlist-play"><span className="music-row-number">{index + 1}</span><button className="icon-button" aria-label={`Play ${track.title} now`} title="Play now" disabled={!allowed || busy} onClick={() => void mutate('/music/play', 'POST', { track })}><Play size={17} fill="currentColor" /></button><button className="icon-button" aria-label={`Add ${track.title} to queue`} title="Add to queue" disabled={!allowed || busy} onClick={() => { void mutate('/music/queue', 'POST', { tracks: [track] }).then(ok => { if (ok) onNotify('Song added to the queue.') }) }}><ListPlus size={19} /></button></div><Artwork track={track} /><div className="music-track-text"><SearchTrackDescription track={track} /></div><div className="music-playlist-save"><MusicSaveMenu track={track} music={music} eager /></div><span className="music-track-duration">{timeLabel(track.duration)}</span><div className="music-row-actions"><MusicSaveMenu track={track} music={music} more submenu actions={[{ label: 'Add to queue', icon: <ListPlus size={17} />, disabled: !allowed || busy, onClick: () => { void mutate('/music/queue', 'POST', { tracks: [track] }).then(ok => { if (ok) onNotify('Song added to the queue.') }) } }]} /></div></article>)}</div>
+            <div className="music-tracks music-search-results" aria-label="Search results">{results.map((track, index) => <article className="music-track music-playlist-track" key={trackKey(track)}><div className="music-playlist-play"><span className="music-row-number">{index + 1}</span><button className="icon-button" aria-label={`Play ${track.title} now`} title="Play now" disabled={!allowed || busy} onClick={() => void mutate('/music/play', 'POST', { track })}><Play size={17} fill="currentColor" /></button><button className="icon-button" aria-label={`Add ${track.title} to queue`} title="Add to queue" disabled={!allowed || busy} onClick={() => { void mutate('/music/queue', 'POST', { tracks: [track] }).then(ok => { if (ok) onNotify('Song added to the queue.') }) }}><ListPlus size={19} /></button></div><Artwork track={track} /><div className="music-track-text"><SearchTrackDescription track={track} /></div><div className="music-playlist-save"><MusicSaveMenu track={track} music={music} eager /></div><span className="music-track-duration">{timeLabel(track.duration)}</span><div className="music-row-actions"><MusicItemMenu title={track.title} actions={[{ label: 'Add to queue', icon: <ListPlus size={17} />, disabled: !allowed || busy, onClick: () => { void mutate('/music/queue', 'POST', { tracks: [track] }).then(ok => { if (ok) onNotify('Song added to the queue.') }) } }]} /></div></article>)}</div>
           </> : <div className="music-empty music-discover-empty"><span className="music-discover-icon"><Search size={33} /></span><h2>No songs found</h2><p>Try the artist and song title, or paste a direct YouTube link.</p></div>}
         </section>}
         {tab === 'playlists' && <section id="music-panel-playlists" aria-label="Music playlists">

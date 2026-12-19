@@ -105,7 +105,8 @@ test('search rows share playlist artwork, typography, duration and controls', as
   await expect(row.getByRole('button', { name: 'Downloaded: Dutch song', exact: true })).toBeVisible()
   await row.getByRole('button', { name: 'More options for Dutch song', exact: true }).click()
   await expect(page.getByRole('menuitem', { name: 'Add to queue', exact: true })).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: 'Add to playlist', exact: true })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Add to playlist', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: /Liked Songs/ })).toHaveCount(0)
 })
 
 for (const reduced of [false, true]) {

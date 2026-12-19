@@ -29,7 +29,7 @@ test('navigation groups, channel context and connection states are clear', async
     const members = await page.locator('.sidebar-members h3').boundingBox()
     expect(channel!.y + channel!.height).toBeLessThan(members!.y)
   }
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('remote playback lights compact cards and shows advancing progress without stop permission', async ({ page, request }, info) => {

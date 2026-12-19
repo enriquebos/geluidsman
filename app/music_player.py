@@ -657,6 +657,27 @@ class MusicPlayer:
             self.notify()
             return self.snapshot()
 
+    async def play_entry(self, entry_id: str, *, guard: Callable[[], Awaitable[None] | None] | None = None) -> dict:
+        async with self.lock:
+            await verify_guard(guard)
+            index = self.entry_index(entry_id)
+            if self.index is None or index <= self.index:
+                msg = "This song is no longer upcoming. Check the queue before playing."
+                raise ValueError(msg)
+            self.require_voice()
+            removed = {entry["id"] for entry in self.queue[:index]}
+            self.halt()
+            self.queue = self.queue[index:]
+            self.manual_entries = [entry for entry in self.manual_entries if entry["id"] not in removed]
+            self.playlist_entries = [entry for entry in self.playlist_entries if entry["id"] not in removed]
+            self.index, self.position, self.failures, self.error = 0, 0, 0, None
+            self.normalization = None
+            self.started_entry_id = None
+            self.launch()
+            await self.save()
+            self.notify()
+            return self.snapshot()
+
     async def play_playlist(
         self,
         tracks: list[dict],
@@ -721,16 +742,17 @@ class MusicPlayer:
     async def clear(self, *, guard: Callable[[], Awaitable[None] | None] | None = None) -> dict:
         async with self.lock:
             await verify_guard(guard)
-            self.halt()
-            self.queue.clear()
-            self.index = None
+            current = self.current
+            self.queue = [current] if current else []
+            self.index = 0 if current else None
             self.playlist = None
             self.playlist_entries.clear()
             self.manual_entries.clear()
-            self.started_entry_id = None
-            self.position = 0.0
-            self.state = "idle"
-            self.error = None
+            if not current:
+                self.started_entry_id = None
+                self.position = 0.0
+                self.state = "idle"
+                self.error = None
             await self.save()
             self.notify()
             return self.snapshot()

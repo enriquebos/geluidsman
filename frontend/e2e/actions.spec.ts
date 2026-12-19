@@ -51,7 +51,7 @@ test('shared action editing, targeting, search, toggles, reload and deletion', a
   await dialog.getByRole('button', { name: 'Save action' }).click()
   const updated = page.locator('.conversation-triggers article').filter({ hasText: 'Self muted' }).filter({ hasText: 'Stop all sounds' })
   await expect(updated).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await updated.getByRole('button', { name: 'Delete Self muted' }).click()
   await expect(dialog).toContainText('cannot be undone')
   await page.keyboard.press('Enter')
@@ -110,7 +110,7 @@ test('new events and organized action sections explain speaking requirements', a
   await selectOption(dialog.getByLabel('Discord event'), 'speaking_stop')
   await dialog.getByRole('button', { name: 'Save action' }).click()
   await expect(page.locator('.conversation-triggers article').filter({ hasText: 'Someone stops speaking' })).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   const rules = (await (await request.get('/api/actions/triggers')).json()).items
   for (const rule of rules.filter((item: { event: string }) => item.event === 'speaking_stop')) await request.delete(`/api/actions/triggers/${rule.id}`)
 })

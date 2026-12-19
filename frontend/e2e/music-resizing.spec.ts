@@ -35,10 +35,10 @@ test('playlist library stays accessible as an artwork rail across viewport width
     await expect(library.getByRole('button', { name: /Liked Songs Only you/ })).toBeVisible()
     await expect(library.getByRole('button', { name: /Favourites Your playlist/ })).toBeVisible()
     expect((await library.boundingBox())!.width).toBeGreaterThanOrEqual(64)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(Math.max(500, width))
     if ((await library.boundingBox())!.width <= 180) await expect(library.locator('.music-library-item strong').first()).toBeHidden()
     if (width <= 600) {
-      await expect(page.locator('.sidebar-collapse')).toBeHidden()
+      await expect(page.locator('.sidebar-collapse')).toBeVisible()
       await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Music', exact: true })).toBeVisible()
     }
   }

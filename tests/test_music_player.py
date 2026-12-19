@@ -555,35 +555,54 @@ def test_mutation_rechecks_access_after_waiting_for_player_lock(
     asyncio.run(scenario())
 
 
-def test_clear_playing_queue_preserves_settings_and_invalidates_old_audio_callbacks() -> None:
+@pytest.mark.parametrize("phase", ["playing", "paused", "buffering"])
+def test_clear_queue_preserves_current_decoder_and_removes_repeat_cycle(phase: str) -> None:
     async def scenario() -> None:
         player, store, sources, state = player_parts()
+        gate = asyncio.Event()
+        original_source = sources.source.side_effect
+
+        async def delayed(*args: object) -> Audio:
+            await gate.wait()
+            return await original_source(*args)
+
+        if phase == "buffering":
+            sources.source.side_effect = delayed
         await player.start()
-        await player.enqueue([track("one"), track("two")], {"id": "1"})
-        await player.command("shuffle", 1)
+        await player.play_playlist([track("one"), track("two")], {"id": "1"}, {"id": "saved", "name": "Saved"})
+        await player.enqueue([track("manual")], {"id": "2"})
         await player.command("repeat", 2)
-        await player.command("play")
-        await settled(player)
-        old_source = player.source
-        callback = state.voice.callback
+        if phase != "buffering":
+            await settled(player)
+            player.source.played_seconds = 7
+            if phase == "paused":
+                await player.pause()
+        before = player.snapshot()
+        current, source, resolving, generation = player.current, player.source, player.resolving, player.generation
         cleared = await player.clear()
-        assert cleared["state"] == "idle"
-        assert cleared["current"] is None
-        assert cleared["queue"] == []
-        assert cleared["position"] == 0
-        assert cleared["shuffle"] is True
+        assert cleared["state"] == before["state"]
+        assert player.current is current
+        assert player.source is source
+        assert player.resolving is resolving
+        assert player.generation == generation
+        assert cleared["queue"] == [current]
+        assert cleared["position"] == before["position"]
         assert cleared["repeat"] == "all"
-        assert store.payload["queue"] == []
-        assert store.payload["index"] is None
-        assert old_source.cleanups == 1
-        await player.enqueue([track("new")], {"id": "1"})
-        callback(None)
-        callback(RuntimeError("old decoder ended"))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert player.state == "paused"
-        assert player.current["track"]["title"] == "new"
-        assert sources.source.await_count == 1
+        assert cleared["recent"] == before["recent"]
+        assert store.payload["queue"] == [current]
+        assert store.payload["index"] == 0
+        assert store.payload["playlist_entries"] == []
+        assert store.payload["manual_entries"] == []
+        if source:
+            assert source.cleanups == 0
+        if phase == "paused":
+            await player.command("play")
+        gate.set()
+        await settled(player)
+        state.voice.callback(None)
+        await settled(player, "idle")
+        assert player.current is None
+        assert sources.source.await_count == (2 if phase == "paused" else 1)
         await player.close()
 
     asyncio.run(scenario())
@@ -746,6 +765,14 @@ def test_playlist_context_and_recent_restore_paused_and_clear_preserves_recent()
         await restored.clear()
         assert restored.snapshot()["playlist"] is None
         assert restored.snapshot()["recent"] == snapshot["recent"]
+        assert restored.snapshot()["current"] == snapshot["current"]
+        assert restored.snapshot()["position"] == snapshot["position"]
+        assert restored.snapshot()["state"] == "paused"
+        restarted, _, _, _ = player_parts(restored.store.payload)
+        await restarted.start()
+        assert restarted.snapshot()["queue"] == [snapshot["current"]]
+        assert restarted.snapshot()["position"] == snapshot["position"]
+        await restarted.close()
         await restored.close()
 
     asyncio.run(scenario())
@@ -844,7 +871,7 @@ def test_source_priority_uses_current_and_next_five_without_repeating_unchanged_
         await player.command("next")
         assert [item["title"] for item in sources.prioritize.call_args.args[0]] == [str(index) for index in range(1, 7)]
         await player.clear()
-        assert sources.prioritize.call_args.args[0] == []
+        assert [item["title"] for item in sources.prioritize.call_args.args[0]] == ["1"]
         await player.close()
 
     asyncio.run(scenario())
@@ -1052,5 +1079,79 @@ def test_repeat_all_keeps_playlist_queue_removals_after_restart(removal: str) ->
             await restored.finished(restored.generation, None)
             await settled(restored)
         await restored.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("state", ["playing", "paused", "buffering"])
+def test_play_queue_entry_discards_prefix_preserves_identity_and_persists(state: str) -> None:
+    async def scenario() -> None:
+        player, store, sources, _ = player_parts()
+        user = {"id": "1", "name": "Listener"}
+        await player.play_playlist(
+            [track("one"), track("two"), track("three"), track("four")], user, {"id": "p", "name": "List"}
+        )
+        await settled(player)
+        await player.enqueue([track("manual")], {"id": "2", "name": "Other"})
+        player.repeat = "all"
+        player.shuffle = True
+        player.state = state
+        original = list(player.queue)
+        selected = original[-2]
+        source = player.source
+        generation = player.generation
+        player.normalization = {"gain_db": 5}
+        result = await player.play_entry(selected["id"])
+        assert result["current"] == selected
+        assert result["queue"] == original[-2:]
+        assert result["position"] == 0
+        assert result["shuffle"] is True
+        assert result["repeat"] == "all"
+        assert player.manual_entries == []
+        assert [entry["id"] for entry in player.playlist_entries] == [entry["id"] for entry in original[-2:]]
+        assert source.cleanups == 1
+        assert player.generation > generation
+        assert player.normalization is None
+        await settled(player)
+        assert sources.source.call_args.args[0] == selected["track"]
+        assert [entry["track"]["title"] for entry in player.recent] == ["three", "one"]
+        await player.finished(generation, None)
+        assert player.current == selected
+        await player.close()
+        restored, _, _, _ = player_parts(store.payload)
+        await restored.start()
+        assert restored.current == selected
+        assert restored.queue == original[-2:]
+        restored.restart_cycle()
+        assert {entry["track"]["title"] for entry in restored.queue[-2:]} == {"three", "four"}
+        assert {entry["track"]["title"] for entry in restored.playlist_entries} == {"three", "four"}
+        await restored.close()
+
+    asyncio.run(scenario())
+
+
+def test_play_queue_entry_rechecks_access_and_rejects_missing_current_or_past_entries() -> None:
+    async def scenario() -> None:
+        player, store, _, voice = player_parts()
+        await player.enqueue([track("one"), track("two"), track("three")], {"id": "1"})
+        before = copy.deepcopy(store.payload)
+        for identity in ["missing", player.current["id"]]:
+            with pytest.raises(ValueError, match="no longer"):
+                await player.play_entry(identity)
+            assert store.payload == before
+        target = player.queue[-1]["id"]
+        guard = Mock(side_effect=PermissionError("Access revoked"))
+        with pytest.raises(PermissionError, match="Access revoked"):
+            await player.play_entry(target, guard=guard)
+        guard.assert_called_once()
+        voice.voice.is_connected.return_value = False
+        with pytest.raises(ValueError, match="Connect the bot"):
+            await player.play_entry(target)
+        assert store.payload == before
+        voice.voice.is_connected.return_value = True
+        player.index = 1
+        with pytest.raises(ValueError, match="no longer upcoming"):
+            await player.play_entry(player.queue[0]["id"])
+        await player.close()
 
     asyncio.run(scenario())

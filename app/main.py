@@ -37,6 +37,7 @@ from app.music_player import MusicPlayer
 from app.music_routes import register_music_routes
 from app.music_sources import MusicSources
 from app.music_store import MusicStore
+from app.pandadeck import register_pandadeck
 from app.permissions import can_use_voice_channel, require_permission, require_sound_permission
 from app.resource_routes import register_resource_routes
 from app.response_validation import validate_representation, validates_representation
@@ -649,7 +650,48 @@ def guard_manual_playback(state: GuildVoice, user_id: str, events: Events) -> No
             )
 
 
+async def start_clip(app: FastAPI, state: GuildVoice, owner: str, clip: dict) -> dict:
+    guild_id = str(app.state.bot.settings.discord_guild_id)
+    clip_id = clip["id"]
+    guard_manual_playback(state, owner, app.state.events)
+    try:
+        instance = state.play(app.state.media.root / clip_id / "sound.wav", clip)
+    except ValueError:
+        await app.state.db.run(
+            app.state.db.audit,
+            owner,
+            "sound.play",
+            clip_id,
+            clip["name"],
+            outcome="rejected",
+            guild_id=guild_id,
+        )
+        raise
+    await app.state.db.run(
+        app.state.db.audit,
+        owner,
+        "sound.play",
+        clip_id,
+        clip["name"],
+        guild_id=guild_id,
+        details={"instance_id": instance},
+    )
+    app.state.events.publish("audit", {"scope": "audit.activity", "ids": [clip_id]})
+    return {"instance_id": instance, "status": state.status()}
+
+
+async def stop_clips(app: FastAPI, state: GuildVoice, owner: str) -> dict:
+    guild_id = str(app.state.bot.settings.discord_guild_id)
+    if state.audio_mode == "music":
+        raise HTTPException(409, "Soundboard playback is disabled in Music mode.")
+    if state.mixer:
+        state.mixer.stop()
+    await app.state.db.run(app.state.db.audit, owner, "sound.stop_all", guild_id=guild_id)
+    return {"ok": True, "status": state.status()}
+
+
 def register_voice_routes(app: FastAPI, _settings: Settings) -> None:
+    register_pandadeck(app, start_clip, stop_clips)
     api_options = {"dependencies": [Depends(authorize)]}
 
     @app.get("/api/playback", **api_options)
@@ -706,31 +748,7 @@ def register_voice_routes(app: FastAPI, _settings: Settings) -> None:
         clip = await app.state.db.run(app.state.db.one, "SELECT * FROM clips WHERE id=?", (clip_id,))
         if not clip:
             raise HTTPException(404, "Sound not found.")
-        guard_manual_playback(state, user["id"], app.state.events)
-        try:
-            instance = state.play(app.state.media.root / clip_id / "sound.wav", clip)
-        except ValueError:
-            await app.state.db.run(
-                app.state.db.audit,
-                request.state.user["id"],
-                "sound.play",
-                clip_id,
-                clip["name"],
-                outcome="rejected",
-                guild_id=guild_id,
-            )
-            raise
-        await app.state.db.run(
-            app.state.db.audit,
-            request.state.user["id"],
-            "sound.play",
-            clip_id,
-            clip["name"],
-            guild_id=guild_id,
-            details={"instance_id": instance},
-        )
-        app.state.events.publish("audit", {"scope": "audit.activity", "ids": [clip_id]})
-        return {"instance_id": instance, "status": state.status()}
+        return await start_clip(app, state, user["id"], clip)
 
     register_stop_routes(app)
 
@@ -739,12 +757,7 @@ def register_stop_routes(app: FastAPI) -> None:
     @app.post("/api/guilds/{guild_id}/playbacks/stop", dependencies=[Depends(require_permission("stop_sounds"))])
     async def stop_all(guild_id: str, request: Request) -> dict[str, object]:
         state = await voice_target(app, request, guild_id)
-        if state.audio_mode == "music":
-            raise HTTPException(409, "Soundboard playback is disabled in Music mode.")
-        if state.mixer:
-            state.mixer.stop()
-        await app.state.db.run(app.state.db.audit, request.state.user["id"], "sound.stop_all", guild_id=guild_id)
-        return {"ok": True, "status": state.status()}
+        return await stop_clips(app, state, request.state.user["id"])
 
     @app.delete(
         "/api/guilds/{guild_id}/playbacks/{instance_id}", dependencies=[Depends(require_permission("stop_sounds"))]

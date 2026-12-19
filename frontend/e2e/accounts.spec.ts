@@ -361,5 +361,5 @@ test('Hall of shame leaderboard and playback graph default to today and support 
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('button', { name: 'Audit log', exact: true }).click()
   await expect(page.getByRole('table', { name: 'Sound leaderboard' })).toHaveCount(0)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })

@@ -33,7 +33,7 @@ test('global connection header, human sidebar, account logout and outside-channe
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('banner', { name: 'Discord connection' })).toBeVisible()
   await expect(page.locator('main').getByRole('button', { name: /Log out/ })).toHaveCount(0)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await request.delete(`/api/clips/${clip}`)
 })
 

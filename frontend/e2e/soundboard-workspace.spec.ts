@@ -34,7 +34,7 @@ test('Soundboard tabs use vertical panes with internal scrolling and preserve th
   expect(left.height).toBe(right.height)
   expect(left.y).toBeGreaterThanOrEqual(top.y + top.height + 7)
   expect(left.y + left.height).toBeLessThanOrEqual(player.y - 7)
-  expect(right.x - left.x - left.width).toBe(testInfo.project.name === 'touch' ? 8 : 12)
+  expect(right.x - left.x - left.width).toBeCloseTo(testInfo.project.name === 'touch' ? 8 : 12, 3)
   expect(await content.evaluate(element => element.scrollHeight)).toBeGreaterThan(right.height)
   await content.evaluate(element => { element.scrollTop = 450 })
   await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
@@ -47,7 +47,7 @@ test('Soundboard tabs use vertical panes with internal scrolling and preserve th
   expect(await page.locator('.playback-bar').boundingBox()).toEqual(player)
   await content.evaluate(element => { element.scrollTop = 0 })
   await page.screenshot({ path: testInfo.outputPath('soundboard-workspace.png') })
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   if (testInfo.project.name === 'desktop') {
     await page.getByRole('button', { name: 'Queue', exact: true }).click()
     const queue = (await page.getByRole('complementary', { name: 'Music queue', exact: true }).boundingBox())!

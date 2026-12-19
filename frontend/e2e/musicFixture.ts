@@ -4,7 +4,7 @@ import type { MusicEntry, MusicPlaylist, MusicSnapshot, MusicTrack } from '../sr
 const song: MusicTrack = { provider: 'spotify', source_id: 'spotify-track', title: 'Dutch song', artist: 'Test artist', duration: 180, thumbnail: 'https://music-artwork.test/dutch.svg', url: 'https://open.spotify.com/track/test', youtube_id: 'yt-song', youtube_title: 'Dutch song — official audio' }
 const other: MusicTrack = { ...song, provider: 'youtube', source_id: 'yt-other', title: 'Another recording', thumbnail: 'https://music-artwork.test/other.svg', youtube_id: 'yt-other', url: 'https://www.youtube.com/watch?v=yt-other' }
 
-export async function musicFixture(page: Page, options: { mode?: 'soundboard' | 'music'; outside?: boolean; outsideControl?: boolean; playlist?: boolean; context?: boolean; recent?: number; unresolved?: boolean; membershipEventFirst?: boolean } = {}) {
+export async function musicFixture(page: Page, options: { mode?: 'soundboard' | 'music'; outside?: boolean; outsideControl?: boolean; playlist?: boolean; context?: boolean; recent?: number; unresolved?: boolean; membershipEventFirst?: boolean; likesEventFirst?: boolean } = {}) {
   const base = await (await page.request.get('/api/state')).json()
   const user = { ...base.user, permissions: { ...base.user.permissions, view_music: true, control_music: true, switch_audio_mode: true, outside_voice_control: options.outsideControl || false } }
   let status = { ...base.status, audio_mode: options.mode || 'music', deafened: options.mode !== 'soundboard', connected: true, bot_ready: true, channel_name: 'Music room', channel_id: 'voice', participants: options.outside ? [] : [{ id: user.id, name: user.display_name, avatar: null }] }
@@ -80,6 +80,10 @@ export async function musicFixture(page: Page, options: { mode?: 'soundboard' | 
   })
   await page.route('**/api/music/likes', async route => {
     if (route.request().method() === 'PUT') { const { track, liked: value } = route.request().postDataJSON(); liked = liked.filter(item => item.provider !== track.provider || item.source_id !== track.source_id); if (value) liked.unshift(track); likesRevision++ }
+    if (route.request().method() === 'PUT' && options.likesEventFirst) {
+      await page.evaluate(value => (window as unknown as { musicEvents: EventTarget }).musicEvents.dispatchEvent(new MessageEvent('music_likes', { data: JSON.stringify({ resource: '/music/likes', value }) })), likesSummary())
+      await page.waitForTimeout(150)
+    }
     await route.fulfill({ json: likesSummary() })
   })
   await page.route('**/api/music/likes/playlist', route => route.fulfill({ json: likedPlaylist() }))
@@ -98,7 +102,15 @@ export async function musicFixture(page: Page, options: { mode?: 'soundboard' | 
     await route.fulfill({ json: snapshot })
   })
   await page.route('**/api/music/play', async route => { immediatePlays++; const track = route.request().postDataJSON().track; const item = { ...entry, id: `instant-${immediatePlays}`, track }; snapshot = { ...snapshot, state: 'playing', current: item, queue: [item, ...snapshot.queue], position: 0 }; await route.fulfill({ json: snapshot }) })
-  await page.route('**/api/music/queue', async route => { if (route.request().method() === 'DELETE') { snapshot = { ...snapshot, state: 'idle', current: null, queue: [], position: 0 }; await route.fulfill({ json: snapshot }); return } snapshot = { ...snapshot, queue: [...snapshot.queue, ...route.request().postDataJSON().tracks.map((track: MusicTrack, index: number) => ({ id: `added-${snapshot.queue.length + index}`, track, requester_id: user.id, requester_name: user.display_name }))] }; await route.fulfill({ json: snapshot }) })
+  await page.route('**/api/music/queue', async route => { if (route.request().method() === 'DELETE') { snapshot = { ...snapshot, queue: snapshot.current ? [snapshot.current] : [], manual_queue: [], playlist_queue: [], playlist: null }; await route.fulfill({ json: snapshot }); return } snapshot = { ...snapshot, queue: [...snapshot.queue, ...route.request().postDataJSON().tracks.map((track: MusicTrack, index: number) => ({ id: `added-${snapshot.queue.length + index}`, track, requester_id: user.id, requester_name: user.display_name }))] }; await route.fulfill({ json: snapshot }) })
+  await page.route('**/api/music/queue/*/play', async route => {
+    const id = route.request().url().split('/').at(-2)
+    const index = snapshot.queue.findIndex(item => item.id === id)
+    if (index < 0 || snapshot.current?.id === id) { await route.fulfill({ status: 409, json: { detail: 'This song is no longer upcoming.' } }); return }
+    const queue = snapshot.queue.slice(index)
+    snapshot = { ...snapshot, queue, current: queue[0], state: 'playing', position: 0, manual_queue: queue.slice(1).filter(item => item.origin !== 'playlist'), playlist_queue: queue.slice(1).filter(item => item.origin === 'playlist') }
+    await route.fulfill({ json: snapshot })
+  })
   await page.route('**/api/music/queue/order', async route => { const ids: string[] = route.request().postDataJSON().ids; queueOrders.push(ids); const queue = ids.map(id => snapshot.queue.find(entry => entry.id === id)!); snapshot = { ...snapshot, queue, ...(snapshot.manual_queue ? { manual_queue: queue.filter(entry => entry.origin === 'manual' && entry.id !== snapshot.current?.id) } : {}), ...(snapshot.playlist_queue ? { playlist_queue: queue.filter(entry => entry.origin === 'playlist' && entry.id !== snapshot.current?.id) } : {}) }; await route.fulfill({ json: snapshot }) })
   await page.route('**/api/music/queue/*', async route => { const id = route.request().url().split('/').at(-1); if (route.request().method() !== 'DELETE') { await route.fallback(); return }; const queue = snapshot.queue.filter(item => item.id !== id); snapshot = { ...snapshot, queue, current: snapshot.current?.id === id ? queue[0] || null : snapshot.current, ...(snapshot.manual_queue ? { manual_queue: snapshot.manual_queue.filter(item => item.id !== id) } : {}), ...(snapshot.playlist_queue ? { playlist_queue: snapshot.playlist_queue.filter(item => item.id !== id) } : {}) }; await route.fulfill({ json: snapshot }) })
   await page.route('**/api/music/imports', async route => { snapshot = { ...snapshot, imports: [{ id: 'import-1', title: 'Test collection', state: 'running', done: 1, total: 3, error: null, warnings: ['One unavailable song was skipped.'] }] }; await route.fulfill({ status: 202, json: snapshot.imports[0] }) })

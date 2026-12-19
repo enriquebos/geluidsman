@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 MIN_FRAME_INTERVAL = FRAME_SECONDS / 4
 STALL_COOLDOWN = FRAME_SECONDS * 0.85
+REBASE_SECONDS = FRAME_SECONDS * 10
 
 
 class MusicClock:
@@ -42,7 +43,7 @@ class MusicClock:
         if self.wait_seconds:
             self.oversleep = max(0.0, now - deadline)
         self.lateness = max(0.0, now - target)
-        if self.lateness > FRAME_SECONDS:
+        if self.lateness > REBASE_SECONDS:
             self.rebased = self.lateness
         self.previous = now
         self.deadline = (now if self.rebased else target) + FRAME_SECONDS

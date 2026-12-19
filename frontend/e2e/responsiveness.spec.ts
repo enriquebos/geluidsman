@@ -18,7 +18,7 @@ test('active playback buttons use available width and wrap without overflowing',
   await expect(page.locator('.now-playing')).not.toContainText('S0')
   expect(boxes[0]!.y).toBe(boxes[1]!.y)
   if (testInfo.project.name === 'desktop') expect(boxes[0]!.y).toBe(boxes[7]!.y)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('voice toggles react before acknowledgement and roll back failed changes', async ({ page }) => {

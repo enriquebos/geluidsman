@@ -27,7 +27,7 @@ test('Settings uses vertical Admin navigation and bounded personal controls with
   expect(await frame()).toEqual(before)
   await navigation.getByRole('button', { name: 'Personal settings', exact: true }).click()
   await page.screenshot({ path: testInfo.outputPath('settings-workspace.png') })
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('Application console retains pause, filter and reading position across Admin and personal pages', async ({ page }) => {

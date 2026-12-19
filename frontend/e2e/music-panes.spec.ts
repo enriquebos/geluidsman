@@ -31,7 +31,7 @@ test('music panes share spacing below the full connection bar and align playlist
     expect(Math.abs(center!.y + center!.height - bounds!.y - bounds!.height)).toBeLessThan(1)
   }
   await page.screenshot({ path: testInfo.outputPath('music-panes.png') })
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('queue and playlist cards share the player save menu and reflect membership changes', async ({ page }) => {

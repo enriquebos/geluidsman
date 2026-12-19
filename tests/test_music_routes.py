@@ -152,6 +152,7 @@ def test_members_without_outside_permission_must_be_in_active_voice(client: Test
         ("post", "/api/music/queue", {"tracks": [song()]}),
         ("put", "/api/music/queue/order", {"ids": []}),
         ("delete", "/api/music/queue/missing", None),
+        ("post", "/api/music/queue/missing/play", None),
         ("post", "/api/music/imports", {"query": "song"}),
     ]
     for method, path, body in requests:
@@ -427,7 +428,7 @@ def test_admin_duration_changes_apply_to_music_without_restart(client: TestClien
     assert client.post("/api/music/queue", json={"tracks": [song()]}, headers=headers).status_code == 200
 
 
-@pytest.mark.parametrize("operation", ["pause", "play_now", "enqueue", "reorder", "remove"])
+@pytest.mark.parametrize("operation", ["pause", "play_now", "play_entry", "enqueue", "reorder", "remove"])
 def test_route_mutations_recheck_mode_when_blocked_behind_another_player_command(
     client: TestClient, operation: str
 ) -> None:
@@ -441,6 +442,7 @@ def test_route_mutations_recheck_mode_when_blocked_behind_another_player_command
         "enqueue": ("POST", "/api/music/queue", {"tracks": [song("lmnopqrstuv")]}),
         "reorder": ("PUT", "/api/music/queue/order", {"ids": [entry]}),
         "remove": ("DELETE", "/api/music/queue/" + entry, None),
+        "play_entry": ("POST", f"/api/music/queue/{entry}/play", None),
     }
 
     async def race() -> None:
@@ -661,3 +663,33 @@ def test_queue_rechecks_revoked_outside_permission_at_commit(client: TestClient)
         response = client.post("/api/music/queue", json={"tracks": [song()]}, headers={"x-member": "200"})
     assert response.status_code == 403
     assert player.snapshot()["queue"] == []
+
+
+def test_play_exact_queue_entry_enforces_permission_and_does_not_duplicate(client: TestClient) -> None:
+    connected(client, "200")
+    client.app.state.bot.state.audio_mode = "music"
+    headers = {"x-member": "200"}
+    queued = client.post(
+        "/api/music/queue",
+        json={"tracks": [song("song0000001"), song("song0000002"), song("song0000003")]},
+        headers=headers,
+    ).json()
+    selected = queued["queue"][1]
+    path = f"/api/music/queue/{selected['id']}/play"
+    override(client, "200", control_music=False)
+    assert client.post(path, headers=headers).status_code == 403
+    assert client.get("/api/music", headers=headers).json()["queue"] == queued["queue"]
+    override(client, "200", control_music=True)
+
+    async def audio(track: dict, _position: float, _volume: float) -> Mock:
+        source = Mock(spec=discord.AudioSource)
+        source.music_track = track
+        return source
+
+    client.app.state.music_sources.source = AsyncMock(side_effect=audio)
+    response = client.post(path, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["queue"] == queued["queue"][1:]
+    assert response.json()["current"] == selected
+    assert client.post(path, headers=headers).status_code == 409
+    assert client.get("/api/music", headers=headers).json()["queue"] == queued["queue"][1:]

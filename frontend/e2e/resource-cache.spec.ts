@@ -1,11 +1,36 @@
 import { test, expect } from '@playwright/test'
-import { ConfirmedResources, subscribeResources } from '../src/confirmedResources'
+import { ConfirmedResources, subscribeResources, resources, setResourceAccount, acceptMutation, invalidateResources } from '../src/confirmedResources'
 import { api, resetRequestScope, resetConnectionScope } from '../src/types'
 
 function gate() { let release = () => {}; const promise = new Promise<void>(resolve => { release = resolve }); return { promise, release } }
 const originalFetch = globalThis.fetch
 const json = (data: unknown, tag = '') => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', ETag: tag } })
 test.afterEach(() => { globalThis.fetch = originalFetch })
+
+test('out-of-order Likes confirmations retain the newest membership and unrelated chooser cards', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() })
+  try {
+    setResourceAccount({ id: 'one', admin: false, permissions: { view_music: true }, username: 'one', display_name: 'One', avatar: null, csrf: '', guilds: [], preferences: { preview_volume: 1, caption_language: 'all' } })
+    const cache = resources()!
+    const choices = cache.resource('/music/library?provider=youtube&source_id=one')
+    choices.store({ playlists: [{ id: 'shared', saved: false }], total: 1 }, 'server', 1)
+    const before = choices.snapshot
+    const latest = { keys: ['youtube:two'], total: 1, updated_at: 3 }
+    const old = { keys: ['youtube:one'], total: 1, updated_at: 2 }
+    acceptMutation({ path: '/music/likes', data: latest, epoch: 'server', revision: 1 })
+    acceptMutation({ path: '/music/likes', data: old, epoch: 'server', revision: 1 })
+    expect(cache.resource('/music/likes').snapshot.data).toEqual(latest)
+    invalidateResources('music_likes', '', { resource: '/music/likes', value: latest, epoch: 'server', revision: 3 })
+    invalidateResources('music_likes', '', { resource: '/music/likes', value: old, epoch: 'server', revision: 2 })
+    expect(cache.resource('/music/likes').snapshot.data).toEqual(latest)
+    expect(choices.snapshot).toBe(before)
+  } finally {
+    setResourceAccount(null)
+    if (descriptor) Object.defineProperty(globalThis, 'window', descriptor)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
 
 test('a conditional validation hides retained data until the server confirms it', async () => {
   const cache = new ConfirmedResources('account')

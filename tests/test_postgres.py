@@ -233,6 +233,7 @@ def test_postgres_music_library_membership_search_and_idempotence(database: Data
     )
     store = MusicStore(database)
     playlist = store.create("100%_beats!", user)
+    newer = store.create("Newer playlist", user)
     song = MusicTrack(
         provider="youtube",
         source_id="abcdefghijk",
@@ -255,8 +256,12 @@ def test_postgres_music_library_membership_search_and_idempotence(database: Data
     assert page["playlists"][0]["editable"] is True
     assert page["playlists"][0]["artwork"] == [song["thumbnail"]]
     assert "tracks" not in page["playlists"][0]
+    expected = [newer["id"], playlist["id"]]
+    assert [row["id"] for row in store.library(user, ("youtube", "abcdefghijk"), "", (0, 50))["playlists"]] == expected
+    assert [row["id"] for row in store.playlists(user["id"])["playlists"]] == expected
     store.set_membership(playlist["id"], user, song, saved=False)
     assert store.saved("youtube", "abcdefghijk") == {"saved": False}
+    assert [row["id"] for row in store.library(user, ("youtube", "abcdefghijk"), "", (0, 50))["playlists"]] == expected
     assert store.saved_tracks(identities) == {"keys": []}
 
 

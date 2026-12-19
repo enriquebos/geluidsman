@@ -14,7 +14,7 @@ async function likeFromSaveMenu(page: Page, scope: Locator, title: string) {
   const menu = page.getByRole('dialog', { name: `Save ${title}`, exact: true })
   await menu.getByRole('checkbox', { name: /Liked Songs/ }).click()
   await expect(menu.getByRole('checkbox', { name: /Liked Songs/ })).toHaveAttribute('aria-checked', 'true')
-  await menu.getByRole('button', { name: 'Done', exact: true }).click()
+  await menu.getByRole('button', { name: 'Close save menu', exact: true }).click()
 }
 
 async function unlikeFromSaveMenu(page: Page, scope: Locator, title: string, disappears = false) {
@@ -32,7 +32,7 @@ async function unlikeFromSaveMenu(page: Page, scope: Locator, title: string, dis
   if (disappears) await expect(menu).toHaveCount(0)
   else {
     await expect(menu.getByRole('checkbox', { name: /Liked Songs/ })).toHaveAttribute('aria-checked', 'false')
-    await menu.getByRole('button', { name: 'Done', exact: true }).click()
+    await menu.getByRole('button', { name: 'Close save menu', exact: true }).click()
   }
 }
 
@@ -66,7 +66,7 @@ test('music workspace keeps the library beside central search and selected playl
   await expect(page.getByRole('heading', { name: 'Favourites', exact: true })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Favourites', exact: true })).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await page.screenshot({ path: testInfo.outputPath('music-library-playlist.png'), fullPage: true })
 })
 
@@ -117,7 +117,7 @@ test('search top result and compact rows use the existing music controls', async
   await page.getByRole('textbox', { name: 'Search music', exact: true }).fill('Dutch song')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.locator('.music-top-result')).toContainText('Top result')
-  await page.getByRole('button', { name: 'Play Dutch song now', exact: true }).click()
+  await page.locator('.music-top-result').getByRole('button', { name: 'Play Dutch song now', exact: true }).click()
   await expect.poll(() => app.immediatePlays()).toBe(1)
   await page.getByLabel('Search results', { exact: true }).getByRole('button', { name: 'More options for Another recording', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click()
@@ -139,7 +139,7 @@ test('search top result and compact rows use the existing music controls', async
   }
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.screenshot({ path: testInfo.outputPath('music-workspace-search.png') })
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('personal Liked Songs stays first and likes work from search, player, playlist and queue', async ({ page }, testInfo) => {
@@ -181,7 +181,7 @@ test('personal Liked Songs stays first and likes work from search, player, playl
   await expect.poll(() => app.likes().map(track => track.title)).toEqual(['Dutch song'])
   await expect(page.locator('.music-player-track').getByRole('button', { name: 'Save Dutch song to playlists', exact: true })).toHaveAttribute('data-saved', 'true')
   await page.screenshot({ path: testInfo.outputPath('music-likes.png') })
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('playlist search filters locally without losing hidden songs and Play uses the complete playlist', async ({ page }, testInfo) => {

@@ -19,6 +19,26 @@ if TYPE_CHECKING:
 __all__ = ["client"]
 
 
+def test_playlist_order_survives_membership_changes_and_pagination(client: TestClient) -> None:
+    store = client.app.state.music_store
+    user = {"id": "200", "display_name": "Member", "admin": False}
+    playlists = [store.create(name, user) for name in ("First", "Second", "Third")]
+    tracks = [MusicTrack.model_validate(song(f"{index:011d}")).model_dump() for index in range(3)]
+    store.append(playlists[0]["id"], user, tracks[:2])
+    expected = [row["id"] for row in reversed(playlists)]
+    for saved in (True, False, True):
+        store.set_membership(playlists[0]["id"], user, tracks[2], saved=saved)
+        for endpoint in ("/api/music/playlists", "/api/music/library?provider=youtube&source_id=00000000002"):
+            ids = []
+            for offset in (0, 2):
+                separator = "&" if "?" in endpoint else "?"
+                response = client.get(endpoint + f"{separator}offset={offset}&limit=2", headers={"x-member": "200"})
+                assert response.status_code == 200
+                ids.extend(row["id"] for row in response.json()["playlists"])
+            assert ids == expected
+        assert store.playlist(playlists[0]["id"])["tracks"] == tracks[:2] + (tracks[2:] if saved else [])
+
+
 def test_library_membership_is_visible_and_updates_require_playlist_editing(client: TestClient) -> None:
     owner = {"x-member": "200"}
     member = {"x-member": "300"}

@@ -5,7 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from app.db import Database
 from app.events import Events
@@ -59,6 +59,55 @@ def test_likes_permissions_and_source_validation(client: TestClient) -> None:
     for path in ("", "/playlist", "/cache"):
         assert client.get("/api/music/likes" + path, headers=headers).status_code == 403
     assert client.put("/api/music/likes", headers=headers, json={"track": song(), "liked": False}).status_code == 403
+
+
+def test_removed_youtube_like_can_be_added_again(client: TestClient) -> None:
+    headers = {"x-member": "200"}
+    track = song("_zJE24UYP_E")
+    for liked in (True, False, True, False, True):
+        response = client.put("/api/music/likes", headers=headers, json={"track": track, "liked": liked})
+        assert response.status_code == 200
+        assert response.json()["keys"] == (["youtube:_zJE24UYP_E"] if liked else [])
+        playlist = client.get("/api/music/likes/playlist", headers=headers).json()
+        assert len(playlist["tracks"]) == int(liked)
+
+
+def test_likes_publish_confirmed_private_summary(client: TestClient) -> None:
+    queue = asyncio.Queue()
+    events = client.app.state.events
+    events.clients.add(queue)
+    try:
+        for liked in (True, False):
+            response = client.put(
+                "/api/music/likes", headers={"x-member": "200"}, json={"track": song(), "liked": liked}
+            )
+            assert response.status_code == 200
+            messages = []
+            while not queue.empty():
+                message = queue.get_nowait()
+                if message.startswith("event: music_likes\n"):
+                    messages.append(message)
+            assert len(messages) == 1
+            data = json.loads(messages[0].split("data: ", 1)[1])
+            assert data["resource"] == "/music/likes"
+            assert data["value"] == response.json()
+            assert data["epoch"] == events.epoch
+            assert data["revision"] > 0
+            assert Events.for_viewer(messages[0], SimpleNamespace(state=SimpleNamespace(user={"id": "100"}))) is None
+    finally:
+        events.clients.discard(queue)
+
+
+def test_like_versions_advance_when_the_clock_moves_backwards(client: TestClient) -> None:
+    store = client.app.state.music_store
+    user = {"id": "200", "display_name": "Member"}
+    track = MusicTrack.model_validate(song()).model_dump()
+    with patch("app.music_store.time.time", return_value=100):
+        first = store.set_like(user, track, liked=True)
+    with patch("app.music_store.time.time", return_value=99):
+        removed = store.set_like(user, track, liked=False)
+        restored = store.set_like(user, track, liked=True)
+    assert first["updated_at"] < removed["updated_at"] < restored["updated_at"]
 
 
 def test_concurrent_likes_do_not_lose_songs_and_limit_is_enforced(client: TestClient) -> None:

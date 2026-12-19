@@ -95,6 +95,13 @@ def register_music_routes(app: FastAPI) -> None:
     register_library_routes(app)
 
 
+def save_like(app: FastAPI, user: dict, track: dict, *, liked: bool) -> dict:
+    with app.state.db.lock:
+        result = app.state.music_store.set_like(user, track, liked=liked)
+        app.state.events.publish("music_likes", {"user_id": user["id"], "resource": "/music/likes", "value": result})
+        return result
+
+
 def register_likes_routes(app: FastAPI) -> None:
     options = {"dependencies": [Depends(require_permission("view_music"))]}
 
@@ -109,11 +116,8 @@ def register_likes_routes(app: FastAPI) -> None:
             if body.liked
             else body.track.model_dump()
         )
-        result = await app.state.db.run(
-            partial(app.state.music_store.set_like, request.state.user, track, liked=body.liked)
-        )
+        result = await app.state.db.run(partial(save_like, app, request.state.user, track, liked=body.liked))
         app.state.music_cache.refresh()
-        app.state.events.publish("music_likes", {"user_id": request.state.user["id"]})
         return result
 
     @app.get("/api/music/likes/playlist", **options)
@@ -232,6 +236,15 @@ def register_queue_routes(app: FastAPI) -> None:
         music_voice_access(app, request.state.user)
         return await player_result(
             app.state.music.clear(guard=lambda: recheck_music_voice_access(app, request.state.user["id"]))
+        )
+
+    @app.post("/api/music/queue/{entry_id}/play", **options)
+    async def play_entry(entry_id: str, request: Request) -> dict:
+        music_voice_access(app, request.state.user)
+        return await player_result(
+            app.state.music.play_entry(
+                entry_id, guard=lambda: recheck_music_voice_access(app, request.state.user["id"])
+            )
         )
 
     @app.delete("/api/music/queue/{entry_id}", **options)

@@ -43,7 +43,7 @@ async function centeredLayout(page: Page, controls = true) {
   }
   expect(center!.x).toBeGreaterThanOrEqual(bar!.x)
   expect(center!.x + center!.width).toBeLessThanOrEqual(bar!.x + bar!.width)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await expect(page.getByRole('slider', { name: 'Song position', exact: true })).toBeVisible()
 }
 

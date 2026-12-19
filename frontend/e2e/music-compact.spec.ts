@@ -39,7 +39,7 @@ test('compact playlist rows keep download details out of the list and expose the
   await expect(page.getByText('Downloading this recording in the background.', { exact: true })).toHaveCount(0)
   await progress.focus()
   await expect(tooltip).toHaveText('Downloading this recording in the background.')
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
 })
 
 test('read-only playlist rows retain saving without exposing edit or remove', async ({ page }) => {

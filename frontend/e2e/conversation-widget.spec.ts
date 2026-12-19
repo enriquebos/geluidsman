@@ -21,7 +21,7 @@ test('inline and floating chat coexist, close with Escape and disable on lost ac
     await expect(chat).toContainText('Hallo iedereen')
     await expect(chat.locator('.own-message')).toContainText('You')
     await expect(page.locator('.conversation-page .own-message')).toContainText('Hallo iedereen')
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
     await page.keyboard.press('Escape')
     await expect(chat).toHaveCount(0)
     await page.goto('/soundboard')

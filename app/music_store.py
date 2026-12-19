@@ -78,7 +78,7 @@ class MusicStore:
                 tracks.insert(0, track)
             else:
                 tracks = [item for item in tracks if (item["provider"], item["source_id"]) != key]
-            now = time.time()
+            now = max(time.time(), math.nextafter(row["updated_at"], math.inf))
             self.db.set_setting(
                 "music_likes:" + user["id"],
                 {"tracks": tracks, "created_at": row["created_at"] or now, "updated_at": now},
@@ -102,7 +102,7 @@ class MusicStore:
             "{artwork} AS artwork,u.display_name AS creator_name "
             "FROM music_playlists p JOIN users u ON u.id=p.creator_id "
             "WHERE (?=0 OR p.creator_id=? OR p.collaborative=1) "
-            "ORDER BY CASE WHEN p.creator_id=? THEN 0 ELSE 1 END,p.updated_at DESC,p.id LIMIT ? OFFSET ?"
+            "ORDER BY CASE WHEN p.creator_id=? THEN 0 ELSE 1 END,p.created_at DESC,p.id LIMIT ? OFFSET ?"
         ).replace("{artwork}", self.artwork_sql())
         rows = self.db.rows(
             query,
@@ -196,13 +196,13 @@ class MusicStore:
     def library(self, user: dict, identity: tuple[str, str], query: str, page: tuple[int, int]) -> dict:
         pattern = "%" + query.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         rows = self.db.rows(
-            "SELECT p.id,p.name,p.creator_id,p.collaborative,p.track_count,p.updated_at,"
+            "SELECT p.id,p.name,p.creator_id,p.collaborative,p.track_count,p.created_at,p.updated_at,"
             + self.artwork_sql()
             + " AS artwork,u.display_name AS creator_name,"
             + self.membership_sql()
             + " AS saved "
             "FROM music_playlists p JOIN users u ON u.id=p.creator_id WHERE lower(p.name) LIKE ? ESCAPE '!' "
-            "ORDER BY saved DESC,CASE WHEN p.creator_id=? THEN 0 ELSE 1 END,p.updated_at DESC,p.id LIMIT ? OFFSET ?",
+            "ORDER BY CASE WHEN p.creator_id=? THEN 0 ELSE 1 END,p.created_at DESC,p.id LIMIT ? OFFSET ?",
             (*identity, pattern, user["id"], page[1], page[0]),
         )
         for row in rows:

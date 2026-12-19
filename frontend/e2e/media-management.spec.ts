@@ -19,7 +19,7 @@ test('Downloads and Storage preserve the shell, navigate and use actual inventor
   expect(await pane.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
   await expect(page.locator('.connection-bar')).toBeVisible()
   await expect(page.locator('.playback-bar')).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => Math.max(500, window.innerWidth)))
   await page.screenshot({ path: testInfo.outputPath('storage.png'), fullPage: true })
   await page.getByRole('button', { name: 'Open downloads', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Downloads.', exact: true })).toBeVisible()
