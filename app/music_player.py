@@ -639,8 +639,8 @@ class MusicPlayer:
         saved_origin: dict | None = None,
     ) -> dict:
         async with self.lock:
-            await verify_guard(guard)
             await self.confirm_saved_tracks([track], saved_origin)
+            await verify_guard(guard)
             self.require_voice()
             pending = self.pending_start()
             self.queue_capacity(1, interrupt=self.index is not None and pending > self.index)
@@ -720,8 +720,8 @@ class MusicPlayer:
         saved_origin: dict | None = None,
     ) -> dict:
         async with self.lock:
-            await verify_guard(guard)
             await self.confirm_saved_tracks(tracks, saved_origin)
+            await verify_guard(guard)
             self.queue_capacity(len(tracks))
             first = len(self.queue)
             entries = [self.entry(track, user) for track in tracks]
@@ -742,13 +742,12 @@ class MusicPlayer:
     async def clear(self, *, guard: Callable[[], Awaitable[None] | None] | None = None) -> dict:
         async with self.lock:
             await verify_guard(guard)
-            current = self.current
-            self.queue = [current] if current else []
-            self.index = 0 if current else None
+            if self.index is not None:
+                del self.queue[self.index + 1 :]
             self.playlist = None
             self.playlist_entries.clear()
             self.manual_entries.clear()
-            if not current:
+            if self.index is None:
                 self.started_entry_id = None
                 self.position = 0.0
                 self.state = "idle"

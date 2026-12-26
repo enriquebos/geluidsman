@@ -2,59 +2,61 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import os
 import re
 import secrets
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
-from fastapi import Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from app.music_access import music_voice_access
-from app.permissions import check_permission, effective_permissions
+from app.pandadeck_models import (
+    CLIP,
+    PAGE,
+    Action,
+    ClearTap,
+    ControlTap,
+    Library,
+    ModeTap,
+    MoveTap,
+    MusicRead,
+    PlayTap,
+    Poll,
+    RemoveTap,
+    SessionRequest,
+    SoundTap,
+    Tap,
+    VolumeTap,
+    label,
+    mark,
+)
+from app.pandadeck_music import DeckMusic, edit_queue, volume_percent
+from app.permissions import can_use_voice_channel, check_permission, effective_permissions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Response
 
-PAGE = 12
 PENDING = 16
 MAX_TAPS = 512
-REVISION_PATTERN = r"^[a-f0-9]{32}$"
-CLIP = r"^[a-zA-Z0-9_-]{1,64}$"
 
 
-class Poll(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    after: str | None = Field(default=None, pattern=REVISION_PATTERN)
+class DeckRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
 
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422) from None
 
-class Library(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    session: str = Field(pattern=REVISION_PATTERN)
-    query: str = Field(max_length=80)
-    offset: int = Field(ge=0, le=120000, multiple_of=PAGE)
-    filter: Literal["all", "pinned", "frequent", "top"]
-
-
-class Tap(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    session: str = Field(pattern=REVISION_PATTERN)
-    request_id: str = Field(alias="requestId", pattern=REVISION_PATTERN)
-    action: Literal["sound", "stop", "play", "pause", "next", "previous"]
-    clip: str | None = Field(default=None, pattern=CLIP)
-
-
-def label(value: object, size: int) -> str:
-    return re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", str(value or ""))[:size]
-
-
-def mark(*fields: object) -> str:
-    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:32]
+        return handle
 
 
 def sounds_page(data: list[dict], body: Library) -> dict:
@@ -82,13 +84,17 @@ class PandaDeck:
         self.owner = owner
         self.play = play
         self.stop = stop
+        self.catalogue = DeckMusic(app)
         self.taps: dict[str, float] = {}
         self.readers = 0
 
     async def user(self) -> dict:
         state = self.app.state
-        row = await state.db.run(state.db.one, "SELECT id, permission_overrides FROM users WHERE id=?", (self.owner,))
+        row = await state.db.run(
+            state.db.one, "SELECT id, display_name, permission_overrides FROM users WHERE id=?", (self.owner,)
+        )
         if not row:
+            self.catalogue.activate("")
             raise HTTPException(403)
         row["permissions"] = effective_permissions(
             json.loads(row["permission_overrides"]), admin=self.owner in state.bot.settings.app_admin_ids
@@ -122,19 +128,25 @@ class PandaDeck:
         channel, connected, voice, flags = self.presence()
         mode = state.bot.state.audio_mode
         perms = user["permissions"]
-        if (mode == "soundboard" and not channel) or (mode == "music" and not perms["view_music"]):
+        allowed = connected and can_use_voice_channel(self.owner, perms, state.bot.state.voice.channel)
+        if (
+            getattr(state.bot.state, "switching_mode", False)
+            or (mode == "soundboard" and not channel)
+            or (mode == "music" and not perms["view_music"])
+        ):
             result = {"mode": "hidden"}
         else:
             result = {
                 "mode": mode,
-                "session": mark(state.events.epoch, self.owner, voice, mode, connected),
+                "session": mark(state.events.epoch, self.owner, voice, mode, connected, state.events.deck_mode),
                 "channel": label(channel.name, 100) if channel else "",
                 "connected": connected,
+                "canSwitch": allowed and perms["view_music"] and perms["switch_audio_mode"],
             }
             if flags:
                 result["voice"] = flags
             if mode == "music":
-                self.music_view(result, perms, connected=connected)
+                self.music_view(result, perms, connected=allowed)
             else:
                 mixer = state.bot.state.mixer
                 result.update(
@@ -143,16 +155,23 @@ class PandaDeck:
                     playing=len(mixer.snapshot()) if mixer and connected else 0,
                     library=mark(state.events.epoch, state.events.deck_library),
                 )
-        result["revision"] = mark(result)
+        active = result["mode"] == "music" and allowed
+        self.catalogue.activate(result["session"] if active else "")
+        result["revision"] = (
+            mark(result, state.events.deck_music, state.events.deck_queue, volume_percent(state.bot.state, perms))
+            if active
+            else mark(result)
+        )
         return result
 
     def music_view(self, result: dict, perms: dict, *, connected: bool) -> None:
         player = self.app.state.music
         track = player.current["track"] if connected and player.current else {}
-        queued = len(player.queue) - (player.index + 1 if player.index is not None else 0)
+        queued = len(player.queue) - player.index - 1 if player.index is not None else 0
         result.update(
             state=player.state if connected else "idle",
             canControl=connected and perms["control_music"],
+            canEdit=connected and perms["control_music"],
             title=label(track.get("title"), 180),
             artist=label(track.get("artist"), 120),
             queued=max(0, queued) if connected else 0,
@@ -192,44 +211,93 @@ class PandaDeck:
         return view
 
     def reserve(self, body: Tap) -> None:
-        if (body.action == "sound") != bool(body.clip):
-            raise HTTPException(400)
         now = time.monotonic()
         self.taps = {key: expiry for key, expiry in self.taps.items() if expiry > now}
         if body.request_id in self.taps:
             raise HTTPException(409)
         if len(self.taps) >= MAX_TAPS:
             raise HTTPException(429)
-        self.taps[body.request_id] = now + 120
+        self.taps[body.request_id] = float("inf")
 
-    async def action(self, body: Tap, request: Request) -> dict:
+    async def music_access(self, body: SessionRequest, request: Request, *, control: bool) -> dict:
+        user = await self.guard(body, request, "music")
+        check_permission(user, "view_music")
+        music_voice_access(self.app, user, control_required=control)
+        return user
+
+    async def music(self, body: MusicRead, request: Request) -> dict:
+        async def check() -> None:
+            await self.music_access(body, request, control=False)
+
+        user = await self.music_access(body, request, control=False)
+        return await self.catalogue.page(body, user, check)
+
+    async def switch(self, body: ModeTap, request: Request) -> None:
+        voice = self.app.state.bot.state
+        mode = voice.audio_mode
+
+        async def check() -> None:
+            user = await self.guard(body, request, mode)
+            check_permission(user, "view_music")
+            check_permission(user, "switch_audio_mode")
+            music_voice_access(self.app, user, mode_required=False, control_required=False)
+
+        await check()
+        await voice.select_mode(body.mode, self.owner, guard=check)
+
+    async def set_volume(self, body: VolumeTap, request: Request) -> None:
+        voice = self.app.state.bot.state
+
+        async def check() -> None:
+            user = await self.music_access(body, request, control=False)
+            check_permission(user, "master_volume")
+            if volume_percent(voice, user["permissions"]) is None:
+                raise HTTPException(409)
+
+        await check()
+        await voice.volume(body.volume / 100, guard=check)
+
+    async def music_action(self, body: ControlTap | MoveTap | RemoveTap | PlayTap | ClearTap, request: Request) -> None:
+        async def check() -> None:
+            await self.music_access(body, request, control=True)
+
+        user = await self.music_access(body, request, control=True)
+        player = self.app.state.music
+        if isinstance(body, PlayTap):
+            await self.catalogue.play(body, user, request, check)
+        elif isinstance(body, (MoveTap, RemoveTap, ClearTap)):
+            await edit_queue(player, body, check)
+        else:
+            await player.command(body.action, guard=check)
+
+    async def action(self, body: Action, request: Request) -> dict:
         self.reserve(body)
         state = self.app.state
-        if body.action in {"sound", "stop"}:
-            clip = (
-                await state.db.run(state.db.one, "SELECT * FROM clips WHERE id=?", (body.clip,)) if body.clip else None
-            )
-            user = await self.guard(body, request, "soundboard")
-            if body.action == "stop":
+        try:
+            if isinstance(body, ModeTap):
+                await self.switch(body, request)
+            elif isinstance(body, VolumeTap):
+                await self.set_volume(body, request)
+            elif body.action == "stop":
+                user = await self.guard(body, request, "soundboard")
                 check_permission(user, "stop_sounds")
                 await self.stop(self.app, state.bot.state, user["id"])
-            else:
+            elif isinstance(body, SoundTap):
+                clip = await state.db.run(state.db.one, "SELECT * FROM clips WHERE id=?", (body.clip,))
+                user = await self.guard(body, request, "soundboard")
                 check_permission(user, "play_sounds")
                 if not clip:
                     raise HTTPException(409)
                 await self.play(self.app, state.bot.state, user["id"], clip)
-        else:
-
-            async def check() -> None:
-                user = await self.guard(body, request, "music")
-                check_permission(user, "view_music")
-                music_voice_access(self.app, user)
-
-            await check()
-            await state.music.command(body.action, guard=check)
+            else:
+                await self.music_action(body, request)
+        except ValueError:
+            raise HTTPException(409) from None
+        finally:
+            self.taps[body.request_id] = time.monotonic() + 120
         return {"ok": True}
 
-    async def guard(self, body: Tap, request: Request, mode: str) -> dict:
+    async def guard(self, body: SessionRequest, request: Request, mode: str) -> dict:
         user = await self.user()
         if await request.is_disconnected() or not self.verify(user, body.session, mode)["connected"]:
             raise HTTPException(409)
@@ -249,7 +317,7 @@ def register_pandadeck(app: FastAPI, play: Callable, stop: Callable) -> None:
             raise HTTPException(403)
 
     bridge = PandaDeck(app, owner, play, stop)
-    for route in ("status", "sounds", "action"):
-        app.add_api_route(
-            f"/api/pandadeck/{route}", getattr(bridge, route), methods=["POST"], dependencies=[Depends(authenticate)]
-        )
+    router = APIRouter(prefix="/api/pandadeck", route_class=DeckRoute, dependencies=[Depends(authenticate)])
+    for route in ("status", "sounds", "music", "action"):
+        router.add_api_route(f"/{route}", getattr(bridge, route), methods=["POST"])
+    app.include_router(router)

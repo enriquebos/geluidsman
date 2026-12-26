@@ -566,10 +566,15 @@ def test_clear_queue_preserves_current_decoder_and_removes_repeat_cycle(phase: s
             await gate.wait()
             return await original_source(*args)
 
+        await player.start()
+        await player.play_playlist(
+            [track("previous"), track("one"), track("two")], {"id": "1"}, {"id": "saved", "name": "Saved"}
+        )
+        await settled(player)
+        history = player.current
         if phase == "buffering":
             sources.source.side_effect = delayed
-        await player.start()
-        await player.play_playlist([track("one"), track("two")], {"id": "1"}, {"id": "saved", "name": "Saved"})
+        await player.command("next")
         await player.enqueue([track("manual")], {"id": "2"})
         await player.command("repeat", 2)
         if phase != "buffering":
@@ -585,12 +590,13 @@ def test_clear_queue_preserves_current_decoder_and_removes_repeat_cycle(phase: s
         assert player.source is source
         assert player.resolving is resolving
         assert player.generation == generation
-        assert cleared["queue"] == [current]
+        assert cleared["queue"] == [history, current]
+        assert cleared["manual_queue"] == cleared["playlist_queue"] == []
         assert cleared["position"] == before["position"]
         assert cleared["repeat"] == "all"
         assert cleared["recent"] == before["recent"]
-        assert store.payload["queue"] == [current]
-        assert store.payload["index"] == 0
+        assert store.payload["queue"] == [history, current]
+        assert store.payload["index"] == 1
         assert store.payload["playlist_entries"] == []
         assert store.payload["manual_entries"] == []
         if source:
@@ -602,8 +608,37 @@ def test_clear_queue_preserves_current_decoder_and_removes_repeat_cycle(phase: s
         state.voice.callback(None)
         await settled(player, "idle")
         assert player.current is None
-        assert sources.source.await_count == (2 if phase == "paused" else 1)
+        assert sources.source.await_count == (3 if phase == "paused" else 2)
         await player.close()
+
+    asyncio.run(scenario())
+
+
+def test_clear_queue_retains_previous_navigation_after_restart_and_when_idle() -> None:
+    async def scenario() -> None:
+        player, store, _, _ = player_parts()
+        await player.start()
+        await player.enqueue([track("one"), track("two"), track("three")], {"id": "1"})
+        await player.command("next")
+        previous, current = player.queue[:2]
+        await player.clear()
+        await player.close()
+
+        restored, _, sources, _ = player_parts(store.payload)
+        await restored.start()
+        assert restored.current == current
+        await restored.command("previous")
+        assert restored.current == previous
+        await restored.command("next")
+        await restored.command("next")
+        idle = await restored.clear()
+        assert idle["current"] is None
+        assert idle["queue"] == [previous, current]
+        assert idle["manual_queue"] == idle["playlist_queue"] == []
+        await restored.command("previous")
+        assert restored.current == current
+        sources.source.assert_not_awaited()
+        await restored.close()
 
     asyncio.run(scenario())
 

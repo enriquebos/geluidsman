@@ -15,6 +15,7 @@ from app.mixer import Mixer
 from app.permissions import can_use_voice_channel, effective_permissions
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from app.config import Settings
@@ -54,10 +55,18 @@ class GuildVoice:
         self.actions = None
         self.music = None
         self.audio_mode = db.setting(f"guild:{guild_id}:audio_mode", "soundboard")
+        self.switching_mode = False
         self.soundboard_deafened = db.setting(f"guild:{guild_id}:soundboard_deafened", self.deafened)
         self.deafened = self.audio_mode == "music" or self.deafened
-        self.master_volume = db.setting(f"guild:{guild_id}:master_volume", 0.8)
+        self.soundboard_volume = db.setting(f"guild:{guild_id}:master_volume", 0.8)
+        self.music_volume = db.setting(f"guild:{guild_id}:music_volume")
         self.selected_channel_id = db.setting(f"guild:{guild_id}:selected_channel_id")
+
+    @property
+    def master_volume(self) -> float:
+        if self.audio_mode == "music" and self.music_volume is not None:
+            return self.music_volume
+        return self.soundboard_volume
 
     @property
     def voice(self) -> discord.VoiceClient | None:
@@ -165,7 +174,7 @@ class GuildVoice:
             )
             self.events.publish("status")
             await asyncio.wait_for(self.connection_task, timeout=VOICE_HANDSHAKE_TIMEOUT + 15)
-            self.mixer = Mixer(self.settings.max_playbacks, self.master_volume, self.notify_playback)
+            self.mixer = Mixer(self.settings.max_playbacks, self.soundboard_volume, self.notify_playback)
             self.mixer.muted = self.muted
             if self.actions:
                 self.actions.synchronize()
@@ -325,15 +334,26 @@ class GuildVoice:
                 await self.receiver.close_session()
             self.events.publish("status")
 
-    async def volume(self, value: float) -> None:
-        self.master_volume = value
-        if self.mixer:
-            with self.mixer.lock:
-                self.mixer.volume = value
-        if self.music:
-            self.music.update_volume()
-        await self.db.run(self.db.set_setting, f"guild:{self.settings.discord_guild_id}:master_volume", value)
-        self.events.publish("status")
+    async def volume(self, value: float, *, guard: Callable[[], Awaitable[None]] | None = None) -> None:
+        mode = self.audio_mode
+        async with self.lock:
+            if guard is not None:
+                await guard()
+            if self.audio_mode != mode:
+                message = "Audio mode changed. Check the current volume before retrying."
+                raise VoiceError(message)
+            field = "music_volume" if mode == "music" else "master_volume"
+            await self.db.run(self.db.set_setting, f"guild:{self.settings.discord_guild_id}:{field}", value)
+            if mode == "music":
+                self.music_volume = value
+                if self.music:
+                    self.music.update_volume()
+            else:
+                self.soundboard_volume = value
+                if self.mixer:
+                    with self.mixer.lock:
+                        self.mixer.volume = value
+            self.events.publish("status")
 
     async def enforce_music_deafen(self, state: discord.VoiceState) -> None:
         if self.audio_mode == "music" and state.channel and not state.self_deaf:
@@ -426,29 +446,37 @@ class GuildVoice:
             message = "Join the bot's voice channel to switch modes."
             raise VoiceError(message)
 
-    async def select_mode(self, mode: str, user_id: str | None = None) -> None:
+    async def _stop_mode_playback(self) -> None:
+        if self.music:
+            await self.music.pause()
+        if self.actions:
+            self.actions.invalidate()
+        if self.receiver:
+            await self.receiver.close_session()
+        if self.mixer:
+            self.mixer.cleanup()
+            self.mixer = None
+        if self.voice:
+            self.voice.stop()
+
+    async def select_mode(
+        self, mode: str, user_id: str | None = None, *, guard: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         async with self.lock:
             if user_id is not None:
                 await self.authorize_mode_change(user_id)
+            if guard is not None:
+                await guard()
             if mode == self.audio_mode:
                 return
             previous = self.audio_mode
             previous_deafened = self.deafened
+            self.switching_mode = True
             self.audio_mode = mode
             deafen_updated = False
             mode_write_started = False
             try:
-                if self.music:
-                    await self.music.pause()
-                if self.actions:
-                    self.actions.invalidate()
-                if self.receiver:
-                    await self.receiver.close_session()
-                if self.mixer:
-                    self.mixer.cleanup()
-                    self.mixer = None
-                if self.voice:
-                    self.voice.stop()
+                await self._stop_mode_playback()
                 await self.mode_deafen(mode, previous, previous_deafened=previous_deafened)
                 deafen_updated = True
                 mode_write_started = True
@@ -465,6 +493,7 @@ class GuildVoice:
                 )
                 raise
             finally:
+                self.switching_mode = False
                 self.events.publish("audio-mode")
                 self.events.publish("status")
                 self.events.publish("music")

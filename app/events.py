@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 import uuid
@@ -27,18 +28,43 @@ class Events:
         self.revision = 0
         self.media_revision = 0
         self.deck_library = 0
+        self.deck_mode = 0
+        self.deck_music = 0
+        self.deck_queue = 0
+        self.deck_owner = os.environ.get("PANDADECK_USER_ID")
         self.deck_changed = asyncio.Event()
         self.epoch = uuid.uuid4().hex
         self.clients: set[asyncio.Queue] = set()
         self.download_usage: Callable[[], dict] | None = None
 
-    def publish(self, event: str, data: JsonObject | None = None) -> None:
-        self.revision += 1
+    def notify_deck(self, event: str, data: JsonObject) -> None:
         if event in {"library", "favourites", "refresh"}:
             self.deck_library += 1
-        if event in {"status", "library", "favourites", "refresh", "music", "playback", "audio-mode", "permissions"}:
+        if event == "audio-mode":
+            self.deck_mode += 1
+        music_library = event == "music_playlists" or (
+            event == "music_likes" and self.deck_owner is not None and data.get("user_id") == self.deck_owner
+        )
+        if music_library:
+            self.deck_music += 1
+        if event == "music" and data.get("scope") == "music.queue":
+            self.deck_queue += 1
+        if music_library or event in {
+            "status",
+            "library",
+            "favourites",
+            "refresh",
+            "music",
+            "playback",
+            "audio-mode",
+            "permissions",
+        }:
             self.deck_changed.set()
             self.deck_changed = asyncio.Event()
+
+    def publish(self, event: str, data: JsonObject | None = None) -> None:
+        self.revision += 1
+        self.notify_deck(event, data or {})
         if (
             event in {"storage", "music_cache", "music_playlists", "music_likes", "jobs", "library", "music"}
             and (data or {}).get("scope") != "music.playback"
