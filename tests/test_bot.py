@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import wave
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -8,7 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import discord
 import numpy as np
 import pytest
-from discord.ext.voice_recv.gateway import hook
+from discord.ext.voice_recv.gateway import VIDEO, hook
+from discord.gateway import DiscordVoiceWebSocket
 from pydantic import SecretStr
 
 from app.bot import VOICE_HANDSHAKE_TIMEOUT, VOICE_RECOVERY_GRACE, Bot, VoiceError
@@ -20,6 +22,42 @@ from app.mixer import Mixer
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize("resolution", [{"max_resolution": None}, {}, {"max_resolution": {"height": 720}}])
+def test_missing_video_resolution_preserves_audio_and_other_streams(resolution: dict) -> None:
+    async def scenario() -> None:
+        with patch("discord.voice_state.SocketReader.start"):
+            voice = VoiceRecvClient(Mock(), Mock())
+        state = voice._connection
+        websocket = DiscordVoiceWebSocket(Mock(), asyncio.get_running_loop(), hook=state.hook)
+        websocket._connection = state
+        stream = {"active": True, "max_framerate": 30, "quality": 100, "rid": "100", "rtx_ssrc": 12, "ssrc": 11}
+        incomplete = {**stream, **resolution}
+        data = {"user_id": "100", "audio_ssrc": 10, "video_ssrc": 11, "streams": [incomplete]}
+        message = {"op": VIDEO, "d": data}
+        original = copy.deepcopy(message)
+        await websocket.received_message(message)
+        assert message == original
+        assert voice._get_id_from_ssrc(10) == 100
+        assert voice._get_ssrc_from_id(100) == 10
+        event, member, video = voice.client.dispatch.call_args.args
+        assert event == "voice_member_video"
+        assert member == voice.guild.get_member.return_value
+        assert video.streams == []
+
+        voice._reader = Mock()
+        valid = {**stream, "ssrc": 21, "max_resolution": {"width": 1280, "height": 720, "type": "fixed"}}
+        mixed = {**data, "audio_ssrc": 20, "user_id": "200", "streams": [incomplete, valid]}
+        await websocket.received_message({"op": VIDEO, "d": mixed})
+        voice._reader.packet_router.set_user_id.assert_called_once_with(20, 200)
+        video = voice.client.dispatch.call_args.args[2]
+        assert [item.ssrc for item in video.streams] == [21]
+        assert video.streams[0].max_resolution.height == 720
+        await websocket.received_message({"op": websocket.SPEAKING, "d": {"user_id": "200", "ssrc": 20, "speaking": 1}})
+        assert voice.client.dispatch.call_args.args[0] == "voice_member_speaking_state"
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("receiver_state", ["absent", "active", "stopping"])

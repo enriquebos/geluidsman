@@ -641,6 +641,8 @@ Create word-to-sound triggers below the chat. Choose whole-word/phrase or contai
 
 The receive extension is pinned to commit 78fcb434a3484f2abf54cf89e80e86b651e5c28d of discord-ext-voice-recv-dave. The receive integration uses Discord's normal bot connection and DAVE decryption, not a user account. Tests cover application capture, speaker separation, lifecycle and trigger behavior without joining Discord voice. A user-controlled live session is still required to validate encrypted audio reception in the actual server.
 
+During voice setup and reconnection, Geluidsman skips video stream entries whose maximum resolution is missing or incomplete. The same Discord event still registers the participant's audio stream and passes through any complete video entries.
+
 
 Soundboard audio uploads
 

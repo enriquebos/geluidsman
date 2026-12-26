@@ -1,12 +1,38 @@
-from collections.abc import Callable
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 import discord
 from discord.ext.voice_recv import VoiceRecvClient as DiscordVoiceRecvClient
+from discord.ext.voice_recv import gateway
+from discord.voice_state import VoiceConnectionState
 
 from app.music_transport import MusicAudioPlayer
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from discord.gateway import DiscordVoiceWebSocket
+
+
+async def voice_gateway_hook(websocket: DiscordVoiceWebSocket, message: dict) -> None:
+    if message["op"] == gateway.VIDEO:
+        data = message["d"]
+        streams = [
+            stream
+            for stream in data.get("streams") or ()
+            if isinstance(stream, dict)
+            and isinstance(resolution := stream.get("max_resolution"), dict)
+            and {"width", "height", "type"} <= resolution.keys()
+        ]
+        message = {**message, "d": {**data, "streams": streams}}
+    await gateway.hook(websocket, message)
+
 
 class VoiceRecvClient(DiscordVoiceRecvClient):
+    def create_connection_state(self) -> VoiceConnectionState:
+        return VoiceConnectionState(self, hook=voice_gateway_hook)
+
     def play_music(
         self,
         source: discord.AudioSource,
