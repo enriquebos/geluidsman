@@ -76,7 +76,9 @@ def deck(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
 
     app.state.db = SimpleNamespace(one=one, run=run, clips=lambda *_: clips)
     app.state.music = SimpleNamespace(
-        current={"track": {"title": "Night", "artist": "Panda"}},
+        current={"id": "test", "track": {"title": "Night", "artist": "Panda"}},
+        occurrence=1,
+        generation=0,
         queue=[{}, {}],
         index=0,
         state="playing",

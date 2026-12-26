@@ -95,7 +95,15 @@ class MusicStore:
     def cache_page(self, after: str) -> list[dict]:
         return self.db.rows("SELECT id,tracks FROM music_playlists WHERE id>? ORDER BY id LIMIT 5", (after,))
 
-    def playlists(self, user_id: str, offset: int = 0, limit: int = 50, *, editable_by: dict | None = None) -> dict:
+    def playlists(
+        self,
+        user_id: str,
+        offset: int = 0,
+        limit: int = 50,
+        *,
+        editable_by: dict | None = None,
+        preview_tracks: bool = False,
+    ) -> dict:
         restrict = int(editable_by is not None and not editable_by["admin"])
         query = (
             "SELECT p.id,p.name,p.creator_id,p.collaborative,p.track_count,p.created_at,p.updated_at,"
@@ -103,14 +111,15 @@ class MusicStore:
             "FROM music_playlists p JOIN users u ON u.id=p.creator_id "
             "WHERE (?=0 OR p.creator_id=? OR p.collaborative=1) "
             "ORDER BY CASE WHEN p.creator_id=? THEN 0 ELSE 1 END,p.created_at DESC,p.id LIMIT ? OFFSET ?"
-        ).replace("{artwork}", self.artwork_sql())
+        ).replace("{artwork}", self.artwork_sql(preview_tracks=preview_tracks))
         rows = self.db.rows(
             query,
             (restrict, user_id, user_id, limit, offset),
         )
         for row in rows:
-            row["artwork"] = self.artwork(json.loads(row["artwork"]))
-            row["tracks"] = []
+            preview = json.loads(row["artwork"])
+            row["tracks"] = preview if preview_tracks else []
+            row["artwork"] = self.artwork([track.get("thumbnail") for track in preview] if preview_tracks else preview)
             row["collaborative"] = bool(row["collaborative"])
         count = self.db.one(
             "SELECT COUNT(*) AS total FROM music_playlists WHERE (?=0 OR creator_id=? OR collaborative=1)",
@@ -118,7 +127,13 @@ class MusicStore:
         )
         return {"playlists": rows, "total": count["total"], "offset": offset, "limit": limit}
 
-    def artwork_sql(self) -> str:
+    def artwork_sql(self, *, preview_tracks: bool = False) -> str:
+        if preview_tracks:
+            return (
+                "jsonb_path_query_array(p.tracks::jsonb, '$[0 to 3]')::text"
+                if isinstance(self.db.conn, Connection)
+                else "(SELECT json_group_array(json(value)) FROM json_each(p.tracks) WHERE key<4)"
+            )
         return (
             "jsonb_path_query_array(p.tracks::jsonb, '$[0 to 3].thumbnail')::text"
             if isinstance(self.db.conn, Connection)

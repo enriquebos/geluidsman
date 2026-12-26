@@ -10,7 +10,18 @@ from fastapi import HTTPException, status
 
 from app.music_models import MusicTracksInput
 from app.music_routes import tracks_for_player
-from app.pandadeck_models import CLIP, PAGE, ClearTap, MoveTap, PlaylistPage, SearchPage, label, mark
+from app.pandadeck_artwork import DeckArtwork, artwork_url
+from app.pandadeck_models import (
+    CLIP,
+    PAGE,
+    ArtworkPage,
+    ClearTap,
+    MoveTap,
+    PlaylistPage,
+    SearchPage,
+    label,
+    mark,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -19,9 +30,10 @@ if TYPE_CHECKING:
 
     from app.bot import GuildVoice
     from app.music_player import MusicPlayer
-    from app.pandadeck_models import MusicPage, MusicRead, PlayTap, RemoveTap
+    from app.pandadeck_models import MusicPage, PlayerPage, PlayTap, RemoveTap, SeekTap
 
 MAX_CHOICES = 2048
+MAX_DURATION_SECONDS = 86_400
 
 
 @dataclass(frozen=True)
@@ -31,7 +43,39 @@ class Saved:
     index: int | None = None
 
 
-def song(identity: str, track: dict) -> dict:
+def track_cover(track: dict) -> str | None:
+    if cover := artwork_url(track.get("thumbnail")):
+        return cover
+    video = track.get("source_id") if track.get("provider") == "youtube" else track.get("youtube_id")
+    if isinstance(video, str) and re.fullmatch(r"[a-zA-Z0-9_-]{11}", video):
+        return f"https://i.ytimg.com/vi/{video}/hqdefault.jpg"
+    return None
+
+
+class Covers:
+    def __init__(self) -> None:
+        self.library: OrderedDict[str, str] = OrderedDict()
+        self.playback: OrderedDict[str, str] = OrderedDict()
+
+    def add(self, session: str, url: str | None, *, playback: bool = False) -> dict:
+        if not url:
+            return {}
+        identity = mark(session, "artwork", url)
+        handles = self.playback if playback else self.library
+        handles[identity] = url
+        handles.move_to_end(identity)
+        if len(handles) > MAX_CHOICES:
+            handles.popitem(last=False)
+        return {"artwork": identity}
+
+    def url(self, identity: str) -> str:
+        url = self.playback.get(identity) or self.library.get(identity)
+        if not url:
+            raise HTTPException(409)
+        return url
+
+
+def song(identity: str, track: dict, covers: Covers, body: MusicPage | SearchPage | PlaylistPage) -> dict:
     duration = track.get("duration")
     known = isinstance(duration, (int, float)) and math.isfinite(duration) and duration >= 0
     return {
@@ -39,7 +83,45 @@ def song(identity: str, track: dict) -> dict:
         "title": label(track.get("title"), 180) or "Untitled song",
         "artist": label(track.get("artist"), 120),
         "seconds": int(duration) if known else None,
+        **(covers.add(body.session, track_cover(track), playback=body.view == "queue") if body.artwork else {}),
     }
+
+
+def playback_id(player: MusicPlayer, session: str) -> str | None:
+    if not player.current:
+        return None
+    return mark(session, "player", player.current["id"], player.occurrence)
+
+
+def duration_ms(player: MusicPlayer) -> int | None:
+    duration = player.current["track"].get("duration") if player.current else None
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 < duration <= MAX_DURATION_SECONDS:
+        return None
+    return max(1, round(duration * 1000))
+
+
+def player_page(player: MusicPlayer, body: PlayerPage, permissions: dict, covers: Covers) -> dict:
+    if not player.current:
+        return {"track": None, "positionMs": 0, "durationMs": None, "canSeek": False}
+    duration = duration_ms(player)
+    position = round(player.elapsed() * 1000)
+    return {
+        "track": playback_id(player, body.session),
+        "positionMs": min(position, duration) if duration else position,
+        "durationMs": duration,
+        "canSeek": permissions["control_music"] and duration is not None,
+        **(covers.add(body.session, track_cover(player.current["track"]), playback=True) if body.artwork else {}),
+    }
+
+
+async def seek(player: MusicPlayer, body: SeekTap, check: Callable[[], Awaitable[None]]) -> None:
+    async def verify() -> None:
+        await check()
+        duration = duration_ms(player)
+        if playback_id(player, body.session) != body.track or duration is None or body.position_ms >= duration:
+            raise HTTPException(409)
+
+    await player.command("seek", body.position_ms / 1000, guard=verify)
 
 
 def queue_version(player: MusicPlayer, session: str) -> str:
@@ -72,14 +154,14 @@ def volume_percent(voice: GuildVoice, permissions: dict) -> int | None:
     return int(value * 100 + 0.5)
 
 
-def queue_page(player: MusicPlayer, body: MusicPage, permissions: dict) -> dict:
+def queue_page(player: MusicPlayer, body: MusicPage, permissions: dict, covers: Covers) -> dict:
     start = len(player.queue) if player.index is None else player.index + 1
     offset = start + body.offset
     entries = player.queue[offset : offset + PAGE]
     if any(not re.fullmatch(CLIP, entry["id"]) for entry in entries):
         raise HTTPException(409)
     result = {
-        "items": [song(entry["id"], entry["track"]) for entry in entries],
+        "items": [song(entry["id"], entry["track"], covers, body) for entry in entries],
         "total": len(player.queue) - start,
         "version": queue_version(player, body.session),
         "canClear": permissions["control_music"] and len(player.queue) > start,
@@ -126,12 +208,15 @@ class DeckMusic:
     def __init__(self, app: FastAPI) -> None:
         self.app = app
         self.choices: OrderedDict[str, Saved | dict] = OrderedDict()
+        self.covers = Covers()
+        self.images: DeckArtwork | None = None
         self.session = ""
 
     def activate(self, session: str) -> None:
         if self.session != session:
             self.session = session
             self.choices.clear()
+            self.covers = Covers()
 
     def remember(self, identity: str, choice: Saved | dict) -> str:
         self.choices[identity] = choice
@@ -146,11 +231,11 @@ class DeckMusic:
         self.choices.move_to_end(identity)
         return self.choices[identity]
 
-    def collections(self, user: dict, offset: int) -> tuple[list[dict], int]:
+    def collections(self, user: dict, body: MusicPage) -> tuple[list[dict], int]:
         store = self.app.state.music_store
         with self.app.state.db.lock:
-            rows = [] if offset else [store.liked(user)]
-            page = store.playlists(user["id"], max(0, offset - 1), PAGE - len(rows))
+            rows = [] if body.offset else [store.liked(user)]
+            page = store.playlists(user["id"], max(0, body.offset - 1), PAGE - len(rows), preview_tracks=body.artwork)
             return rows + page["playlists"], page["total"] + 1
 
     def collection(self, saved: Saved, user: dict) -> dict:
@@ -165,20 +250,41 @@ class DeckMusic:
             raise HTTPException(409)
         return row
 
-    def playlist_item(self, row: dict) -> dict:
+    def playlist_item(self, row: dict, *, artwork: bool) -> dict:
         saved = Saved(row["id"], row["updated_at"])
         identity = mark(self.session, "playlist", saved.playlist_id, saved.updated_at)
+        cover = None
+        if artwork:
+            cover = next((url for track in row["tracks"][:4] if (url := track_cover(track))), None)
         return {
             "id": self.remember(identity, saved),
             "title": label(row["name"], 180) or "Untitled playlist",
             "artist": label(row["creator_name"], 120),
             "seconds": None,
+            **self.covers.add(self.session, cover),
         }
 
-    async def page(self, body: MusicRead, user: dict, check: Callable[[], Awaitable[None]]) -> dict:
+    async def artwork(self, body: ArtworkPage, check: Callable[[], Awaitable[None]]) -> dict:
+        url = self.covers.url(body.item)
+        if self.images is None:
+            self.images = DeckArtwork(getattr(self.app.state.bot.settings, "ffmpeg_path", "ffmpeg"))
+        image = await self.images.image(url)
+        await check()
+        if self.covers.url(body.item) != url:
+            raise HTTPException(409)
+        return {"image": image}
+
+    async def page(
+        self,
+        body: MusicPage | PlaylistPage | SearchPage | ArtworkPage,
+        user: dict,
+        check: Callable[[], Awaitable[None]],
+    ) -> dict:
         state = self.app.state
+        if isinstance(body, ArtworkPage):
+            return await self.artwork(body, check)
         if body.view == "queue":
-            return queue_page(state.music, body, user["permissions"])
+            return queue_page(state.music, body, user["permissions"], self.covers)
         if isinstance(body, SearchPage):
             try:
                 tracks = await state.music_sources.search(body.query.strip())
@@ -187,7 +293,7 @@ class DeckMusic:
             await check()
             version = mark(body.session, "search", body.query.strip(), tracks)
             items = [
-                song(self.remember(mark(version, i), tracks[i]), tracks[i])
+                song(self.remember(mark(version, i), tracks[i]), tracks[i], self.covers, body)
                 for i in range(body.offset, min(body.offset + PAGE, len(tracks)))
             ]
             return {"items": items, "total": len(tracks), "version": version}
@@ -203,14 +309,14 @@ class DeckMusic:
             items = []
             for index, track in enumerate(row["tracks"][body.offset : body.offset + PAGE], body.offset):
                 saved = Saved(choice.playlist_id, choice.updated_at, index)
-                items.append(song(self.remember(mark(body.item, index), saved), track))
+                items.append(song(self.remember(mark(body.item, index), saved), track, self.covers, body))
             return {"items": items, "total": len(row["tracks"]), "version": mark("tracks", body.item)}
-        rows, total = await state.db.run(self.collections, user, body.offset)
+        rows, total = await state.db.run(self.collections, user, body)
         await check()
         if revision != state.events.deck_music:
             raise HTTPException(409)
         return {
-            "items": [self.playlist_item(row) for row in rows],
+            "items": [self.playlist_item(row, artwork=body.artwork) for row in rows],
             "total": total,
             "version": mark(body.session, "playlists", revision, total),
         }

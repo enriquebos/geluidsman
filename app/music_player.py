@@ -75,6 +75,7 @@ class MusicPlayer:
         self.started_entry_id: str | None = None
         self.index: int | None = None
         self.position = 0.0
+        self.occurrence = 0
         self.started_at = 0.0
         self.state = "idle"
         self.shuffle = False
@@ -431,9 +432,13 @@ class MusicPlayer:
             await self.save()
             self.notify()
 
+    def reset_position(self) -> None:
+        self.position = 0.0
+        self.occurrence += 1
+
     def advance(self, *, ignore_repeat: bool = False) -> None:
         self.normalization = None
-        self.position = 0.0
+        self.reset_position()
         self.started_entry_id = None
         if self.index is None:
             return
@@ -618,12 +623,12 @@ class MusicPlayer:
             if self.current and self.current["id"] != previous_id:
                 self.started_entry_id = None
             self.prioritize_manual()
-            self.position = 0
+            self.reset_position()
         elif action == "seek":
             self.position = min(float(value), self.current["track"]["duration"]) if self.current else 0
         else:
             self.normalization = None
-            self.position = 0
+            self.reset_position()
             active = False
         self.state = "paused" if self.current else "idle"
         if active and self.current:
@@ -651,7 +656,8 @@ class MusicPlayer:
                 entry["saved_origin"] = dict(saved_origin)
             self.queue.insert(index, entry)
             self.manual_entries = [*self.manual_entries, copy.deepcopy(entry)][-QUEUE_LIMIT:]
-            self.index, self.position, self.failures, self.error = index, 0, 0, None
+            self.index, self.failures, self.error = index, 0, None
+            self.reset_position()
             self.launch()
             await self.save()
             self.notify()
@@ -670,7 +676,8 @@ class MusicPlayer:
             self.queue = self.queue[index:]
             self.manual_entries = [entry for entry in self.manual_entries if entry["id"] not in removed]
             self.playlist_entries = [entry for entry in self.playlist_entries if entry["id"] not in removed]
-            self.index, self.position, self.failures, self.error = 0, 0, 0, None
+            self.index, self.failures, self.error = 0, 0, None
+            self.reset_position()
             self.normalization = None
             self.started_entry_id = None
             self.launch()
@@ -705,7 +712,8 @@ class MusicPlayer:
                 random.SystemRandom().shuffle(entries)
             history = self.queue[:start][-RECENT_LIMIT:]
             self.queue = history + entries[:1] + manual + entries[1:]
-            self.index, self.position, self.failures, self.error = len(history), 0, 0, None
+            self.index, self.failures, self.error = len(history), 0, None
+            self.reset_position()
             self.launch()
             await self.save()
             self.notify()
@@ -732,7 +740,7 @@ class MusicPlayer:
             self.manual_entries = [*self.manual_entries, *copy.deepcopy(entries)][-QUEUE_LIMIT:]
             if self.index is None and tracks:
                 self.index = first
-                self.position = 0
+                self.reset_position()
                 self.state = "paused"
             self.prioritize_manual()
             await self.save()
@@ -764,7 +772,7 @@ class MusicPlayer:
             current = index == self.index
             if current:
                 self.halt()
-                self.position = 0
+                self.reset_position()
             self.queue.pop(index)
             self.manual_entries = [entry for entry in self.manual_entries if entry["id"] != entry_id]
             self.playlist_entries = [entry for entry in self.playlist_entries if entry["id"] != entry_id]

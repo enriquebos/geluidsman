@@ -24,9 +24,11 @@ from app.pandadeck_models import (
     ModeTap,
     MoveTap,
     MusicRead,
+    PlayerPage,
     PlayTap,
     Poll,
     RemoveTap,
+    SeekTap,
     SessionRequest,
     SoundTap,
     Tap,
@@ -34,7 +36,7 @@ from app.pandadeck_models import (
     label,
     mark,
 )
-from app.pandadeck_music import DeckMusic, edit_queue, volume_percent
+from app.pandadeck_music import DeckMusic, edit_queue, playback_id, player_page, seek, volume_percent
 from app.permissions import can_use_voice_channel, check_permission, effective_permissions
 
 if TYPE_CHECKING:
@@ -158,7 +160,14 @@ class PandaDeck:
         active = result["mode"] == "music" and allowed
         self.catalogue.activate(result["session"] if active else "")
         result["revision"] = (
-            mark(result, state.events.deck_music, state.events.deck_queue, volume_percent(state.bot.state, perms))
+            mark(
+                result,
+                state.events.deck_music,
+                state.events.deck_queue,
+                volume_percent(state.bot.state, perms),
+                playback_id(state.music, result["session"]),
+                state.music.generation,
+            )
             if active
             else mark(result)
         )
@@ -219,17 +228,21 @@ class PandaDeck:
             raise HTTPException(429)
         self.taps[body.request_id] = float("inf")
 
-    async def music_access(self, body: SessionRequest, request: Request, *, control: bool) -> dict:
-        user = await self.guard(body, request, "music")
+    async def music_access(self, body: SessionRequest, request: Request, *, control: bool) -> tuple[dict, dict]:
+        user, view = await self.guard(body, request, "music")
         check_permission(user, "view_music")
         music_voice_access(self.app, user, control_required=control)
-        return user
+        return user, view
 
     async def music(self, body: MusicRead, request: Request) -> dict:
         async def check() -> None:
             await self.music_access(body, request, control=False)
 
-        user = await self.music_access(body, request, control=False)
+        user, view = await self.music_access(body, request, control=False)
+        if isinstance(body, PlayerPage):
+            page = player_page(self.app.state.music, body, user["permissions"], self.catalogue.covers)
+            page["revision"] = view["revision"]
+            return page
         return await self.catalogue.page(body, user, check)
 
     async def switch(self, body: ModeTap, request: Request) -> None:
@@ -237,7 +250,7 @@ class PandaDeck:
         mode = voice.audio_mode
 
         async def check() -> None:
-            user = await self.guard(body, request, mode)
+            user, _ = await self.guard(body, request, mode)
             check_permission(user, "view_music")
             check_permission(user, "switch_audio_mode")
             music_voice_access(self.app, user, mode_required=False, control_required=False)
@@ -249,7 +262,7 @@ class PandaDeck:
         voice = self.app.state.bot.state
 
         async def check() -> None:
-            user = await self.music_access(body, request, control=False)
+            user, _ = await self.music_access(body, request, control=False)
             check_permission(user, "master_volume")
             if volume_percent(voice, user["permissions"]) is None:
                 raise HTTPException(409)
@@ -257,14 +270,18 @@ class PandaDeck:
         await check()
         await voice.volume(body.volume / 100, guard=check)
 
-    async def music_action(self, body: ControlTap | MoveTap | RemoveTap | PlayTap | ClearTap, request: Request) -> None:
+    async def music_action(
+        self, body: ControlTap | MoveTap | RemoveTap | PlayTap | ClearTap | SeekTap, request: Request
+    ) -> None:
         async def check() -> None:
             await self.music_access(body, request, control=True)
 
-        user = await self.music_access(body, request, control=True)
+        user, _ = await self.music_access(body, request, control=True)
         player = self.app.state.music
         if isinstance(body, PlayTap):
             await self.catalogue.play(body, user, request, check)
+        elif isinstance(body, SeekTap):
+            await seek(player, body, check)
         elif isinstance(body, (MoveTap, RemoveTap, ClearTap)):
             await edit_queue(player, body, check)
         else:
@@ -279,12 +296,12 @@ class PandaDeck:
             elif isinstance(body, VolumeTap):
                 await self.set_volume(body, request)
             elif body.action == "stop":
-                user = await self.guard(body, request, "soundboard")
+                user, _ = await self.guard(body, request, "soundboard")
                 check_permission(user, "stop_sounds")
                 await self.stop(self.app, state.bot.state, user["id"])
             elif isinstance(body, SoundTap):
                 clip = await state.db.run(state.db.one, "SELECT * FROM clips WHERE id=?", (body.clip,))
-                user = await self.guard(body, request, "soundboard")
+                user, _ = await self.guard(body, request, "soundboard")
                 check_permission(user, "play_sounds")
                 if not clip:
                     raise HTTPException(409)
@@ -297,11 +314,14 @@ class PandaDeck:
             self.taps[body.request_id] = time.monotonic() + 120
         return {"ok": True}
 
-    async def guard(self, body: SessionRequest, request: Request, mode: str) -> dict:
+    async def guard(self, body: SessionRequest, request: Request, mode: str) -> tuple[dict, dict]:
         user = await self.user()
-        if await request.is_disconnected() or not self.verify(user, body.session, mode)["connected"]:
+        if await request.is_disconnected():
             raise HTTPException(409)
-        return user
+        view = self.verify(user, body.session, mode)
+        if not view["connected"]:
+            raise HTTPException(409)
+        return user, view
 
 
 def register_pandadeck(app: FastAPI, play: Callable, stop: Callable) -> None:

@@ -5,7 +5,7 @@ import json
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 PAGE = 12
 CLIP = r"^[a-zA-Z0-9_-]{1,64}$"
@@ -40,6 +40,15 @@ class SessionRequest(BaseModel):
 
 class Page(SessionRequest):
     offset: int = Field(ge=0, le=120000)
+    artwork: bool = False
+
+    @field_validator("artwork")
+    @classmethod
+    def opt_in(cls, value: object) -> Literal[True]:
+        if value is not True:
+            message = "Omit artwork or enable it."
+            raise ValueError(message)
+        return True
 
 
 class Library(SessionRequest):
@@ -62,7 +71,18 @@ class SearchPage(Page):
     query: str = Field(min_length=1, max_length=80, pattern=r"\S")
 
 
-MusicRead = Annotated[MusicPage | PlaylistPage | SearchPage, Field(discriminator="view")]
+class PlayerPage(Page):
+    view: Literal["player"]
+    offset: int = Field(ge=0, le=0)
+
+
+class ArtworkPage(SessionRequest):
+    view: Literal["artwork"]
+    offset: int = Field(ge=0, le=0)
+    item: Item
+
+
+MusicRead = Annotated[MusicPage | PlaylistPage | SearchPage | PlayerPage | ArtworkPage, Field(discriminator="view")]
 
 
 class Tap(SessionRequest):
@@ -89,6 +109,12 @@ class VolumeTap(Tap):
     volume: int = Field(ge=0, le=100)
 
 
+class SeekTap(Tap):
+    action: Literal["seek"]
+    track: Item
+    position_ms: int = Field(alias="positionMs", ge=0, lt=86_400_000)
+
+
 class ClearTap(Tap):
     action: Literal["clear"]
     version: Item
@@ -113,6 +139,6 @@ class MoveTap(Tap):
 
 
 Action = Annotated[
-    SoundTap | ControlTap | ModeTap | VolumeTap | PlayTap | RemoveTap | MoveTap | ClearTap,
+    SoundTap | ControlTap | ModeTap | VolumeTap | SeekTap | PlayTap | RemoveTap | MoveTap | ClearTap,
     Field(discriminator="action"),
 ]
